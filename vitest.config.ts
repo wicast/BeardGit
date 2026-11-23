@@ -14,6 +14,12 @@ export default defineConfig({
     include: ["src/**/*.test.ts"],
     setupFiles: ["./src/test/setup.ts"],
     environment: "jsdom",
+    // The first test that imports a store triggers Vite's cold transform of
+    // the whole dependency graph (api/tauri + hundreds of paraglide files),
+    // which takes well over 5s on a cold cache. Without a higher budget the
+    // first case times out and leaves in-flight async work behind that
+    // pollutes the assertions of the following cases (autoUpdate, tasks).
+    testTimeout: 20000,
     server: {
       deps: {
         // `@testing-library/svelte` needs to be transformed by Vite so

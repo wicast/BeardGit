@@ -5,7 +5,12 @@
 
 import { describe, it, expect, vi } from "vitest";
 
-vi.mock("../graph", () => ({ refreshAndReloadGraph: vi.fn() }));
+vi.mock("../graph", () => ({
+  refreshAndReloadGraph: vi.fn(),
+  // `refreshGraphAfterHeadMove` reads this on the head_changed path; without
+  // it the fire-and-forget call rejects as an unhandled error.
+  syncGraphScopeWithHead: vi.fn().mockResolvedValue(false),
+}));
 vi.mock("../changes", () => ({ refreshStatuses: vi.fn(), refreshDiffs: vi.fn() }));
 vi.mock("../stashes", () => ({ refreshStashes: vi.fn() }));
 vi.mock("../worktrees", () => ({ refreshWorktrees: vi.fn() }));
