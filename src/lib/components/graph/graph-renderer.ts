@@ -282,6 +282,10 @@ export function renderGraph(
   bisectSkip: Set<string> = new Set(),
   bisectCurrent: string | null = null,
   headOid: string | null = null,
+  /** Ctrl/Shift multi-selection from the graph. When non-empty it wins over
+   *  `selectedOid`; other callers (Branches, Reflog, tests) pass nothing and
+   *  keep the original single-selection behaviour. */
+  selectedOids: ReadonlySet<string> | null = null,
 ): void {
   ctx.clearRect(0, 0, canvasWidth, canvasHeight);
   performance.mark('render-start');
@@ -302,6 +306,11 @@ export function renderGraph(
   // `headOid` covers layouts whose refs were captured before a checkout.
   const isHeadNode = (n: LayoutNode) => n.oid === headOid || n.refs.includes("HEAD");
 
+  const isNodeSelected = (oid: string): boolean =>
+    selectedOids && selectedOids.size > 0
+      ? selectedOids.has(oid)
+      : oid === selectedOid;
+
   // Hovered group is handled during lane segment drawing — thicker + brighter line
 
   const metrics = computeMetrics(laneCount, nodes.length);
@@ -313,21 +322,19 @@ export function renderGraph(
   // Draw hover highlight
   if (hoveredRow !== null) {
     const hoveredNode = nodes.find((n) => n.row === hoveredRow);
-    if (hoveredNode && hoveredNode.oid !== selectedOid) {
+    if (hoveredNode && !isNodeSelected(hoveredNode.oid)) {
       const y = rowY(hoveredRow, offset);
       ctx.fillStyle = withAlpha(theme.foreground, 0.04);
       ctx.fillRect(0, y - ROW_HEIGHT / 2, canvasWidth, ROW_HEIGHT);
     }
   }
 
-  // Draw selection highlight
-  if (selectedOid) {
-    const selectedNode = nodes.find((n) => n.oid === selectedOid);
-    if (selectedNode) {
-      const y = rowY(selectedNode.row, offset);
-      ctx.fillStyle = theme.selectionHighlight;
-      ctx.fillRect(0, y - ROW_HEIGHT / 2, canvasWidth, ROW_HEIGHT);
-    }
+  // Draw selection highlight — one tinted row per selected commit
+  for (const node of nodes) {
+    if (!isNodeSelected(node.oid)) continue;
+    const y = rowY(node.row, offset);
+    ctx.fillStyle = theme.selectionHighlight;
+    ctx.fillRect(0, y - ROW_HEIGHT / 2, canvasWidth, ROW_HEIGHT);
   }
 
   // ── Draw bisect overlays (row tints + current ring indicator) ──
@@ -613,7 +620,7 @@ export function renderGraph(
     const x = laneX(node.lane);
     const y = rowY(node.row, offset);
     const color = laneColor(node.lane, theme);
-    const isSelected = node.oid === selectedOid;
+    const isSelected = isNodeSelected(node.oid);
     const isHead = isHeadNode(node);
     const baseRadius = node.is_merge ? theme.mergeRadius : theme.nodeRadius;
 
@@ -735,7 +742,7 @@ export function renderGraph(
   for (const node of nodes) {
     setGroupOpacity(node.segment_group);
     const y = rowY(node.row, offset);
-    const isSelected = node.oid === selectedOid;
+    const isSelected = isNodeSelected(node.oid);
     const isHead = isHeadNode(node);
     const rowTop = y - ROW_HEIGHT / 2;
     let currentX = textX;

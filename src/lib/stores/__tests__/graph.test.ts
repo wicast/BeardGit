@@ -26,9 +26,27 @@ import {
   viewport,
   reconcileViewport,
   refreshAndReloadGraph,
+  selectedOids,
+  selectionAnchor,
+  multiCommits,
+  aggregatedFiles,
+  multiBaseOid,
+  multiTipOid,
+  fileDiffPanel,
+  toggleCommitSelection,
+  selectCommitRange,
+  clearCommitSelection,
+  openAggregatedFileDiff,
 } from "../graph";
-import type { GraphViewport, LayoutNode } from "$lib/types";
-import { getGraphViewport, refreshGraphLayout } from "../../api/tauri";
+import type { GraphViewport, LayoutNode, CommitInfo } from "$lib/types";
+import {
+  getGraphViewport,
+  refreshGraphLayout,
+  getCommitDetail,
+  getCommitFiles,
+  getDiffBetweenCommits,
+  getFileAtCommit,
+} from "../../api/tauri";
 
 function makeNode(oid: string): LayoutNode {
   return {
@@ -179,5 +197,116 @@ describe("refreshAndReloadGraph", () => {
     await refreshAndReloadGraph();
     expect(get(graphOffset)).toBe(21);
     expect(get(viewport)).toBe(fresh);
+  });
+});
+
+describe("multi-commit selection", () => {
+  const detail = (oid: string, parents: string[]): CommitInfo => ({
+    oid,
+    summary: `summary-${oid}`,
+    body: "",
+    author: "author",
+    email: "a@b.c",
+    timestamp: 0,
+    parents,
+    refs: [],
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearCommitSelection();
+    vi.mocked(getCommitDetail).mockImplementation(async (oid: string) =>
+      detail(oid, oid === "c1" ? ["base"] : ["c1"]),
+    );
+    vi.mocked(getCommitFiles).mockResolvedValue([]);
+    vi.mocked(getDiffBetweenCommits).mockResolvedValue([
+      { path: "a.ts", status: "M" },
+    ]);
+  });
+
+  it("aggregates the net diff (base = oldest parent, tip = newest) for a Ctrl selection", async () => {
+    toggleCommitSelection("c2");
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c2"]));
+    toggleCommitSelection("c1");
+    await vi.waitFor(() => expect(get(aggregatedFiles).length).toBe(1));
+
+    expect(get(selectedOids)).toEqual(["c2", "c1"]);
+    expect(get(multiTipOid)).toBe("c2");
+    expect(get(multiBaseOid)).toBe("base");
+    expect(get(multiCommits).map((c) => c.oid)).toEqual(["c2", "c1"]);
+    expect(getDiffBetweenCommits).toHaveBeenCalledWith("base", "c2");
+  });
+
+  it("keeps a Ctrl selection in graph order even when clicked oldest-first", async () => {
+    const nodes = [
+      { oid: "c2", row: 0 },
+      { oid: "c1", row: 1 },
+    ];
+    toggleCommitSelection("c1", nodes);
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c1"]));
+    toggleCommitSelection("c2", nodes);
+    await vi.waitFor(() => expect(get(aggregatedFiles).length).toBe(1));
+
+    expect(get(selectedOids)).toEqual(["c2", "c1"]);
+    expect(get(multiTipOid)).toBe("c2");
+    expect(get(multiBaseOid)).toBe("base");
+  });
+
+  it("selects the contiguous range between anchor and target with Shift", async () => {
+    toggleCommitSelection("c1");
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c1"]));
+
+    selectCommitRange("c3", [
+      { oid: "c1", row: 0 },
+      { oid: "c2", row: 1 },
+      { oid: "c3", row: 2 },
+    ]);
+    await vi.waitFor(() => expect(get(aggregatedFiles).length).toBe(1));
+
+    expect(get(selectedOids)).toEqual(["c1", "c2", "c3"]);
+    expect(get(selectionAnchor)).toBe("c1");
+  });
+
+  it("falls back to getCommitFiles when the oldest selected commit is a root", async () => {
+    vi.mocked(getCommitDetail).mockImplementation(async (oid: string) =>
+      detail(oid, oid === "root" ? [] : ["root"]),
+    );
+    vi.mocked(getCommitFiles).mockResolvedValue([{ path: "root.ts", status: "A" }]);
+    vi.mocked(getDiffBetweenCommits).mockResolvedValue([
+      { path: "next.ts", status: "M" },
+    ]);
+
+    toggleCommitSelection("head");
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["head"]));
+    toggleCommitSelection("root");
+    await vi.waitFor(() => expect(get(aggregatedFiles).length).toBe(2));
+
+    expect(get(multiBaseOid)).toBeNull();
+    expect(get(aggregatedFiles).map((f) => f.path)).toEqual([
+      "root.ts",
+      "next.ts",
+    ]);
+    expect(getDiffBetweenCommits).toHaveBeenCalledWith("root", "head");
+  });
+
+  it("opens the aggregated file diff with base and tip contents", async () => {
+    vi.mocked(getFileAtCommit).mockImplementation(async (oid: string) => ({
+      kind: "text",
+      data: oid === "base" ? "old" : "new",
+    }));
+
+    toggleCommitSelection("c2");
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c2"]));
+    toggleCommitSelection("c1");
+    await vi.waitFor(() => expect(get(multiBaseOid)).toBe("base"));
+
+    await openAggregatedFileDiff("a.ts");
+    expect(get(fileDiffPanel)).toEqual({
+      oldContent: "old",
+      newContent: "new",
+      filename: "a.ts",
+    });
+    expect(getFileAtCommit).toHaveBeenCalledWith("base", "a.ts");
+    expect(getFileAtCommit).toHaveBeenCalledWith("c2", "a.ts");
   });
 });

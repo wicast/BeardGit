@@ -117,6 +117,15 @@ export const loadingRefFiles = activeField<boolean>((rs) => rs.graph.loadingRefF
 export const fileDiffPanel = activeField<RawDiffContent | null>((rs) => rs.graph.fileDiffPanel);
 export const loadingFileDiff = activeField<boolean>((rs) => rs.graph.loadingFileDiff);
 
+// Multi-commit selection facades (Ctrl / Shift click in the graph).
+export const selectedOids = activeField<string[]>((rs) => rs.graph.selectedOids);
+export const selectionAnchor = activeField<string | null>((rs) => rs.graph.selectionAnchor);
+export const multiCommits = activeField<CommitInfo[]>((rs) => rs.graph.multiCommits);
+export const multiBaseOid = activeField<string | null>((rs) => rs.graph.multiBaseOid);
+export const multiTipOid = activeField<string | null>((rs) => rs.graph.multiTipOid);
+export const aggregatedFiles = activeField<CommitFileChange[]>((rs) => rs.graph.aggregatedFiles);
+export const loadingAggregated = activeField<boolean>((rs) => rs.graph.loadingAggregated);
+
 /**
  * Lowercased identity strings for highlighting the current user's commits.
  * Re-fetched per repo on activation but kept module-level (not a slice field)
@@ -321,6 +330,18 @@ export async function refreshAndReloadGraph(): Promise<void> {
  *  newer one in the SAME repo. */
 export async function selectCommit(oid: string) {
   const slice = getActiveRepoState().graph;
+  // A plain click leaves multi-select mode. Invalidate any in-flight
+  // aggregation and drop the multi-commit state before selecting.
+  slice.multiVersion.update((v) => v + 1);
+  slice.selectedOids.set([]);
+  slice.selectionAnchor.set(oid);
+  slice.multiCommits.set([]);
+  slice.aggregatedFiles.set([]);
+  slice.multiBaseOid.set(null);
+  slice.multiTipOid.set(null);
+  slice.loadingAggregated.set(false);
+  slice.fileDiffPanel.set(null);
+  slice.loadingFileDiff.set(false);
   slice.selectedOid.set(oid);
   slice.selectedCommit.set(null);
   slice.selectedCommitFiles.set([]);
@@ -335,6 +356,175 @@ export async function selectCommit(oid: string) {
   } catch {
     if (get(slice.selectedOid) !== oid) return;
     slice.selectedCommitFiles.set([]);
+  }
+}
+
+/** Commit-row shape needed for range selection (graph display order). */
+type RangeNode = { oid: string; row: number };
+
+/** Keep OIDs in graph display order (newest first) regardless of click order. */
+function orderedByGraph(oids: string[], nodes: RangeNode[]): string[] {
+  if (nodes.length === 0) return oids;
+  const rowById = new Map(nodes.map((n) => [n.oid, n.row]));
+  return [...oids].sort(
+    (a, b) => (rowById.get(a) ?? Infinity) - (rowById.get(b) ?? Infinity),
+  );
+}
+
+/**
+ * Enter multi-select with a concrete set of commits (graph order, newest
+ * first). Bumps the version guard so any earlier in-flight aggregation is
+ * discarded; one or zero commits fall back to the ordinary single detail.
+ */
+async function applyMultiSelection(
+  oids: string[],
+  anchor: string,
+  slice = getActiveRepoState().graph,
+): Promise<void> {
+  const version = get(slice.multiVersion) + 1;
+  slice.multiVersion.set(version);
+  slice.fileDiffPanel.set(null);
+  slice.loadingFileDiff.set(false);
+  slice.selectionAnchor.set(anchor);
+
+  if (oids.length < 2) {
+    if (oids.length === 1) await selectCommit(oids[0]);
+    else clearCommitSelection();
+    // selectCommit/clearCommitSelection wipe the list; restore the single
+    // OID so a second Ctrl-click can grow it into a multi-selection.
+    slice.selectedOids.set(oids);
+    return;
+  }
+
+  slice.selectedOids.set(oids);
+  slice.selectedCommit.set(null);
+  slice.selectedCommitFiles.set([]);
+  slice.multiCommits.set([]);
+  slice.aggregatedFiles.set([]);
+  slice.multiBaseOid.set(null);
+  slice.multiTipOid.set(null);
+  slice.loadingAggregated.set(true);
+
+  try {
+    const tip = oids[0];
+    const earliest = oids[oids.length - 1];
+    const commits = await Promise.all(oids.map((oid) => apiGetCommitDetail(oid)));
+    if (get(slice.multiVersion) !== version) return;
+
+    // base = first parent of the oldest selected commit: the state just
+    // before the selection begins. tip = newest selected commit. The net
+    // diff between them is the sum of the selected commits.
+    const base = commits[commits.length - 1]?.parents?.[0] ?? null;
+    let files: CommitFileChange[];
+    if (base) {
+      files = await getDiffBetweenCommits(base, tip);
+    } else {
+      // Root commit has no parent, and diff_commits needs two real OIDs.
+      // Combine the root's own files with the diff from root to tip.
+      const [rootFiles, rest] = await Promise.all([
+        apiGetCommitFiles(earliest).catch(() => [] as CommitFileChange[]),
+        getDiffBetweenCommits(earliest, tip).catch(() => [] as CommitFileChange[]),
+      ]);
+      const byPath = new Map<string, CommitFileChange>();
+      for (const f of rootFiles) byPath.set(f.path, f);
+      for (const f of rest) byPath.set(f.path, f);
+      files = [...byPath.values()];
+    }
+    if (get(slice.multiVersion) !== version) return;
+
+    slice.multiCommits.set(commits);
+    slice.multiBaseOid.set(base);
+    slice.multiTipOid.set(tip);
+    slice.aggregatedFiles.set(files);
+  } catch {
+    if (get(slice.multiVersion) !== version) return;
+    slice.multiCommits.set([]);
+    slice.aggregatedFiles.set([]);
+  } finally {
+    if (get(slice.multiVersion) === version) slice.loadingAggregated.set(false);
+  }
+}
+
+/** Ctrl/Meta-click: toggle a commit in the selection. `nodes` is the current
+ *  graph window, used to keep the selection in display order (newest first). */
+export function toggleCommitSelection(oid: string, nodes: RangeNode[] = []) {
+  const slice = getActiveRepoState().graph;
+  const current = get(slice.selectedOids);
+  const next = current.includes(oid)
+    ? current.filter((o) => o !== oid)
+    : [...current, oid];
+  const anchor = get(slice.selectionAnchor) ?? oid;
+  void applyMultiSelection(orderedByGraph(next, nodes), anchor, slice);
+}
+
+/**
+ * Shift-click: select the contiguous range between the anchor and `current`
+ * in graph display order. `nodes` is the currently loaded window in display
+ * order (newest first); if the anchor scrolled out of it we fall back to the
+ * clicked commit alone.
+ */
+export function selectCommitRange(current: string, nodes: RangeNode[]) {
+  const slice = getActiveRepoState().graph;
+  const anchor = get(slice.selectionAnchor);
+  if (!anchor || anchor === current || nodes.length === 0) {
+    void applyMultiSelection([current], current, slice);
+    return;
+  }
+  const ordered = [...nodes].sort((a, b) => a.row - b.row);
+  const ai = ordered.findIndex((n) => n.oid === anchor);
+  const ci = ordered.findIndex((n) => n.oid === current);
+  if (ai < 0 || ci < 0) {
+    void applyMultiSelection([current], current, slice);
+    return;
+  }
+  const lo = Math.min(ai, ci);
+  const hi = Math.max(ai, ci);
+  void applyMultiSelection(
+    ordered.slice(lo, hi + 1).map((n) => n.oid),
+    anchor,
+    slice,
+  );
+}
+
+/** Drop the multi-commit selection and return to the empty graph state. */
+export function clearCommitSelection() {
+  const slice = getActiveRepoState().graph;
+  slice.multiVersion.update((v) => v + 1);
+  slice.selectedOid.set(null);
+  slice.selectedCommit.set(null);
+  slice.selectedCommitFiles.set([]);
+  slice.selectedOids.set([]);
+  slice.selectionAnchor.set(null);
+  slice.multiCommits.set([]);
+  slice.multiBaseOid.set(null);
+  slice.multiTipOid.set(null);
+  slice.aggregatedFiles.set([]);
+  slice.loadingAggregated.set(false);
+  slice.fileDiffPanel.set(null);
+  slice.loadingFileDiff.set(false);
+  slice.selectedGroup.set(null);
+}
+
+/**
+ * Open the aggregated file diff for the current multi-selection: the file at
+ * `tip` vs the file at `base` (empty old side when the oldest commit is a
+ * root). Reuses the normal file-diff panel; the version guard keeps a late
+ * response from landing after the selection changed.
+ */
+export async function openAggregatedFileDiff(path: string) {
+  const slice = getActiveRepoState().graph;
+  const version = get(slice.multiVersion);
+  const tip = get(slice.multiTipOid);
+  const base = get(slice.multiBaseOid);
+  if (!tip) return;
+  slice.loadingFileDiff.set(true);
+  slice.fileDiffPanel.set(null);
+  try {
+    const panel = await fetchDiffSides(tip, base, path);
+    if (get(slice.multiVersion) !== version) return;
+    slice.fileDiffPanel.set(panel);
+  } finally {
+    if (get(slice.multiVersion) === version) slice.loadingFileDiff.set(false);
   }
 }
 

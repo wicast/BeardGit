@@ -40,6 +40,23 @@ export class GraphSlice {
   readonly fileDiffPanel = writable<RawDiffContent | null>(null);
   readonly loadingFileDiff = writable(false);
 
+  // ── Multi-commit selection (Ctrl / Shift click in the graph) ─────────
+  /** OIDs of all selected commits, in graph order (index 0 = newest / tip). */
+  readonly selectedOids = writable<string[]>([]);
+  /** OID anchoring Shift-range selection. Stored as OID, not row, so it
+   *  survives scrolling. */
+  readonly selectionAnchor = writable<string | null>(null);
+  /** Detail of each selected commit, for the multi-commit summary panel. */
+  readonly multiCommits = writable<CommitInfo[]>([]);
+  /** Endpoints of the aggregated (net) diff across the selection. */
+  readonly multiBaseOid = writable<string | null>(null);
+  readonly multiTipOid = writable<string | null>(null);
+  /** Union of changed files across the selected commits (net diff). */
+  readonly aggregatedFiles = writable<CommitFileChange[]>([]);
+  readonly loadingAggregated = writable(false);
+  /** Bumped on every selection change; invalidates in-flight responses. */
+  readonly multiVersion = writable(0);
+
   /** Reset selection/detail state, keeping the viewport. Mirrors the old
    *  `clearGraphState` — the viewport is either restored from a sibling
    *  slice on tab switch or replaced when `loadViewport()` returns fresh. */
@@ -53,6 +70,14 @@ export class GraphSlice {
     this.fileDiffPanel.set(null);
     this.loadingFileDiff.set(false);
     this.selectedGroup.set(null);
+    this.selectedOids.set([]);
+    this.selectionAnchor.set(null);
+    this.multiCommits.set([]);
+    this.multiBaseOid.set(null);
+    this.multiTipOid.set(null);
+    this.aggregatedFiles.set([]);
+    this.loadingAggregated.set(false);
+    this.multiVersion.update((v) => v + 1);
   }
 
   /** Full reset including the viewport. Mirrors the old `resetGraphState`. */

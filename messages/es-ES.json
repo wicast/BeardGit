@@ -114,6 +114,7 @@
   "commit_detail_parents": "Padres",
   "commit_detail_refs": "Referencias",
   "commit_detail_files": "Archivos modificados ({count})",
+  "multi_commit_selection": "Commits seleccionados ({count})",
   "commit_detail_signature": "Firma",
   "commit_signature_signed": "Firmado ({format})",
   "commit_signature_verified": "Verificado ({format})",

@@ -10,7 +10,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { get } from "svelte/store";
-  import { viewport, selectedOid, selectedGroup, graphOffset, loadViewport, selectCommit, userEmails, reloadGraph, graphViewOptions, setGraphViewOptions } from "../../stores/graph";
+  import { viewport, selectedOid, selectedOids, selectedGroup, graphOffset, loadViewport, selectCommit, toggleCommitSelection, selectCommitRange, userEmails, reloadGraph, graphViewOptions, setGraphViewOptions } from "../../stores/graph";
   import { repoInfo } from "../../stores/repo";
   import { renderGraph, hitTest, graphHitTest, getResizeTarget, loadCanvasFonts, ROW_HEIGHT, DEFAULT_COLUMNS, defaultGraphTheme, type GraphColumn } from "./graph-renderer";
   import { getLastMetrics, getRollingFps } from "./graph-perf";
@@ -391,6 +391,7 @@
       off: $filteredViewport ? $filteredOffset : $graphOffset,
       filt: isFiltering,
       sel: $selectedOid,
+      ms: $selectedOids.join(","),
       grp: $selectedGroup,
       hr: hoveredRow,
       hg: hoveredGroup,
@@ -437,6 +438,7 @@
         bisectSkipSet,
         bisectCurrentOid,
         headOid,
+        new Set($selectedOids),
       );
       drawPerfOverlay(ctx, canvasW);
     } else {
@@ -463,6 +465,7 @@
         bisectSkipSet,
         bisectCurrentOid,
         headOid,
+        new Set($selectedOids),
       );
       drawPerfOverlay(ctx, canvasW);
     }
@@ -649,13 +652,33 @@
 
     if (hit.type === "node" && hit.row !== undefined) {
       selectedGroup.set(null);
+      let oid: string | null = null;
       if ($filteredViewport) {
         const nodeIdx = hit.row - $filteredOffset;
         const node = $filteredViewport.nodes[$filteredOffset + nodeIdx];
-        if (node) selectCommit(node.oid);
+        if (node) oid = node.oid;
       } else {
         const node = filteredNodes.find((n) => n.row === hit.row);
-        if (node) selectCommit(node.oid);
+        if (node) oid = node.oid;
+      }
+      if (!oid) return;
+
+      // Ctrl/Meta toggles a commit in the multi-selection, Shift selects the
+      // contiguous range from the anchor, a plain click keeps single-select.
+      // Both multi modes need the loaded window in display order so the
+      // selection is ordered newest-first regardless of click order.
+      if (e.shiftKey || e.ctrlKey || e.metaKey) {
+        const rangeNodes = ($filteredViewport
+          ? $filteredViewport.nodes
+          : filteredNodes
+        ).map((n, i) => ({ oid: n.oid, row: i }));
+        if (e.shiftKey) {
+          selectCommitRange(oid, rangeNodes);
+        } else {
+          toggleCommitSelection(oid, rangeNodes);
+        }
+      } else {
+        selectCommit(oid);
       }
     } else if (hit.type === "segment" && hit.groupId !== undefined) {
       const currentGroup = get(selectedGroup);

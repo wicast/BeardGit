@@ -5,6 +5,7 @@
   import StatusBar from "$lib/components/layout/StatusBar.svelte";
   import GitGraph from "$lib/components/graph/GitGraph.svelte";
   import CommitDetail from "$lib/components/detail/CommitDetail.svelte";
+  import MultiCommitDetail from "$lib/components/detail/MultiCommitDetail.svelte";
   import StagingArea from "$lib/components/changes/StagingArea.svelte";
   import DiffEditor from "$lib/components/editor/DiffEditor.svelte";
   import StagingDiffEditor from "$lib/components/editor/StagingDiffEditor.svelte";
@@ -13,7 +14,7 @@
   import EmptyState from "$lib/components/common/EmptyState.svelte";
   import ResizeHandle from "$lib/components/common/ResizeHandle.svelte";
   import { repoInfo, isLoading, error } from "$lib/stores/repo";
-  import { selectedCommit, selectedOid, selectedCommitFiles, openFileDiff, navigateToCommit, graphNavigateDown, graphNavigateUp, graphNavigateFirst, graphNavigateLast, fetchDiffSides, fileDiffPanel, loadingFileDiff, closeFileDiff } from "$lib/stores/graph";
+  import { selectedCommit, selectedOid, selectedCommitFiles, selectedOids, multiCommits, aggregatedFiles, loadingAggregated, openFileDiff, openAggregatedFileDiff, clearCommitSelection, navigateToCommit, graphNavigateDown, graphNavigateUp, graphNavigateFirst, graphNavigateLast, fetchDiffSides, fileDiffPanel, loadingFileDiff, closeFileDiff } from "$lib/stores/graph";
   import type { RawDiffContent } from "$lib/stores/graph";
   import * as m from "$lib/paraglide/messages";
   import TasksPopover from "$lib/components/tasks/TasksPopover.svelte";
@@ -1276,7 +1277,7 @@
       </div><!-- /content-wrapper -->
     </div>
 
-    {#if activeView === "graph" && $selectedCommit}
+    {#if activeView === "graph" && ($selectedCommit || $selectedOids.length >= 2)}
       <div class="graph-detail-sidebar" style:--pane-x={commitDetailPaneX}>
         <ResizeHandle
           size={$commitDetailWidth}
@@ -1287,18 +1288,28 @@
           label={m.resize_commit_detail()}
           testid="commit-detail-resize-handle"
         />
-        <CommitDetail
-          commit={$selectedCommit}
-          files={$selectedCommitFiles}
-          onClose={() => {
-            selectedOid.set(null);
-            selectedCommit.set(null);
-            selectedCommitFiles.set([]);
-          }}
-          onFileClick={(path) => openFileDiff($selectedCommit!.oid, path)}
-          onNavigateToGraph={(oid) => navigateToCommit(oid)}
-          onNavigate={handleNavigate}
-        />
+        {#if $selectedOids.length >= 2}
+          <MultiCommitDetail
+            commits={$multiCommits}
+            files={$aggregatedFiles}
+            loading={$loadingAggregated}
+            onClose={clearCommitSelection}
+            onFileClick={(path) => openAggregatedFileDiff(path)}
+          />
+        {:else if $selectedCommit}
+          <CommitDetail
+            commit={$selectedCommit}
+            files={$selectedCommitFiles}
+            onClose={() => {
+              selectedOid.set(null);
+              selectedCommit.set(null);
+              selectedCommitFiles.set([]);
+            }}
+            onFileClick={(path) => openFileDiff($selectedCommit!.oid, path)}
+            onNavigateToGraph={(oid) => navigateToCommit(oid)}
+            onNavigate={handleNavigate}
+          />
+        {/if}
       </div>
     {/if}
 
