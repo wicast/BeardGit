@@ -1295,6 +1295,7 @@
             loading={$loadingAggregated}
             onClose={clearCommitSelection}
             onFileClick={(path) => openAggregatedFileDiff(path)}
+            onNavigate={handleNavigate}
           />
         {:else if $selectedCommit}
           <CommitDetail

@@ -8,8 +8,17 @@
   import type { CommitInfo, CommitFileChange } from "../../types";
   import * as m from "$lib/paraglide/messages";
   import FileChangeList from "../common/FileChangeList.svelte";
+  import ContextMenu from "../common/ContextMenu.svelte";
+  import type { MenuItem } from "../common/ContextMenu.svelte";
   import { scoped } from "$lib/stores/viewMemory";
   import { IconButton } from "$lib/components/ui";
+  import { openBlame, blameActiveTab } from "$lib/stores/blame";
+  import { activeProject } from "$lib/stores/projects";
+  import { copyPathMenuItems } from "$lib/utils/copy-path-menu";
+  import { revealInFileManager } from "$lib/api/tauri";
+  import { getErrorMessage } from "$lib/api/errors";
+  import { addToast } from "$lib/stores/toast";
+  import { get } from "svelte/store";
 
   let {
     commits,
@@ -17,20 +26,68 @@
     loading = false,
     onFileClick,
     onClose,
+    onNavigate,
   }: {
     commits: CommitInfo[];
     files?: CommitFileChange[];
     loading?: boolean;
     onFileClick?: (path: string) => void;
     onClose?: () => void;
+    onNavigate?: (view: string) => void;
   } = $props();
 
   // Remount the file list (and pick a fresh memory cell) whenever the
   // selection changes — the same pattern CommitDetail uses per commit.
   let selectionKey = $derived(commits.map((c) => c.oid).join("."));
+  // Aggregate diff's tip (newest selection). Blame/history of a changed file
+  // is anchored here — its content in the tip is the post-selection state.
+  let tipOid = $derived(commits[0]?.oid ?? "");
+
+  let ctxVisible = $state(false);
+  let ctxX = $state(0);
+  let ctxY = $state(0);
+  let ctxFile = $state<string | null>(null);
 
   function handleFileSelect(path: string) {
     onFileClick?.(path);
+  }
+
+  function openFileContextMenu(e: MouseEvent, path: string) {
+    e.preventDefault();
+    ctxFile = path;
+    ctxX = e.clientX;
+    ctxY = e.clientY;
+    ctxVisible = true;
+  }
+
+  function buildFileContextItems(path: string): MenuItem[] {
+    const items: MenuItem[] = [
+      {
+        label: m.context_blame(),
+        action: () => {
+          openBlame(path, tipOid);
+          onNavigate?.("blame");
+        },
+      },
+      {
+        label: m.context_file_history(),
+        action: () => {
+          openBlame(path, tipOid);
+          blameActiveTab.set("history");
+          onNavigate?.("blame");
+        },
+      },
+      {
+        label: m.context_reveal_in_file_manager(),
+        action: () =>
+          void revealInFileManager(path).catch((err) =>
+            addToast({ type: "error", message: getErrorMessage(err) }),
+          ),
+      },
+    ];
+    items.push({ separator: true });
+    items.push(...copyPathMenuItems(path, get(activeProject)?.path ?? null));
+    return items;
   }
 </script>
 
@@ -65,6 +122,7 @@
           <FileChangeList
             files={files}
             onSelect={handleFileSelect}
+            onContextMenu={openFileContextMenu}
             memoryKey={scoped(`commitDetail.multi.${selectionKey}`)}
             treeToggle
           />
@@ -73,6 +131,14 @@
     </div>
   </div>
 </aside>
+
+<ContextMenu
+  items={ctxFile ? buildFileContextItems(ctxFile) : []}
+  x={ctxX}
+  y={ctxY}
+  visible={ctxVisible}
+  onClose={() => (ctxVisible = false)}
+/>
 
 <style>
   .commit-detail {
