@@ -51,7 +51,14 @@ export class GraphSlice {
   /** Endpoints of the aggregated (net) diff across the selection. */
   readonly multiBaseOid = writable<string | null>(null);
   readonly multiTipOid = writable<string | null>(null);
-  /** Union of changed files across the selected commits (net diff). */
+  /** True when a non-contiguous selection shows a precise aggregated diff
+   *  (replayed selected commits) rather than the two-endpoint net diff. */
+  readonly aggregatePrecise = writable(false);
+  /** Base commit of the precise aggregate (oldest selection's parent). */
+  readonly aggregateBaseOid = writable<string | null>(null);
+  /** Result tree oid of the precise aggregate (dangling tree). Empty in net mode. */
+  readonly aggregateResultTree = writable<string | null>(null);
+  /** Union of changed files across the selected commits. */
   readonly aggregatedFiles = writable<CommitFileChange[]>([]);
   readonly loadingAggregated = writable(false);
   /** Bumped on every selection change; invalidates in-flight responses. */

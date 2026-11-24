@@ -289,6 +289,7 @@ pub fn run() {
             app_core::commands::get_commits_between,
             app_core::commands::get_commit_file_diff,
             app_core::commands::get_commit_full_diff,
+            app_core::commands::get_aggregated_diff,
             app_core::commands::get_file_at_commit,
             app_core::commands::get_file_workdir,
             app_core::commands::get_file_index,

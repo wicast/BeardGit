@@ -154,6 +154,26 @@ export async function getCommitFullDiff(oid: string): Promise<Record<string, Fil
   return invoke<Record<string, FileDiff>>("get_commit_full_diff", { oid });
 }
 
+/**
+ * Aggregated ("precise") diff for a set of selected commits.
+ *
+ * Replays only the selected commits on the backend so commits sitting
+ * between the selections are excluded. `linear` is false when the selection
+ * isn't a single branch — callers then fall back to the net diff.
+ */
+export interface AggregatedDiff {
+  files: CommitFileChange[];
+  /** Base commit oid (oldest selection's parent); "" for a root selection. */
+  base_oid: string;
+  /** Aggregated result tree oid (dangling); "" when `linear` is false. */
+  result_tree: string;
+  linear: boolean;
+}
+
+export async function getAggregatedDiff(oids: string[]): Promise<AggregatedDiff> {
+  return invoke<AggregatedDiff>("get_aggregated_diff", { oids });
+}
+
 export async function getBranches(): Promise<BranchInfo[]> {
   return invoke<BranchInfo[]>("get_branches");
 }

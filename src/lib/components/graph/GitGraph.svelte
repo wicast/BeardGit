@@ -668,14 +668,16 @@
       // Both multi modes need the loaded window in display order so the
       // selection is ordered newest-first regardless of click order.
       if (e.shiftKey || e.ctrlKey || e.metaKey) {
-        const rangeNodes = ($filteredViewport
-          ? $filteredViewport.nodes
-          : filteredNodes
-        ).map((n, i) => ({ oid: n.oid, row: i }));
         if (e.shiftKey) {
+          // Shift needs the visible window to compute the range; Ctrl/Meta
+          // toggles by OID and the store orders the result from graph rows.
+          const rangeNodes = ($filteredViewport
+            ? $filteredViewport.nodes
+            : filteredNodes
+          ).map((n, i) => ({ oid: n.oid, row: i }));
           selectCommitRange(oid, rangeNodes);
         } else {
-          toggleCommitSelection(oid, rangeNodes);
+          toggleCommitSelection(oid);
         }
       } else {
         selectCommit(oid);

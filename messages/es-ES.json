@@ -115,6 +115,7 @@
   "commit_detail_refs": "Referencias",
   "commit_detail_files": "Archivos modificados ({count})",
   "multi_commit_selection": "Commits seleccionados ({count})",
+  "multi_commit_precise_fallback": "La selección abarca varias ramas o es demasiado grande — se muestra el diff neto",
   "commit_detail_signature": "Firma",
   "commit_signature_signed": "Firmado ({format})",
   "commit_signature_verified": "Verificado ({format})",

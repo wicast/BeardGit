@@ -40,6 +40,52 @@ fn detect_renames(diff: &mut Diff) -> Result<(), GitError> {
     Ok(())
 }
 
+/// Resolve index conflicts "newest wins".
+///
+/// Used while replaying selected commits for the aggregated diff: `their` is
+/// the commit currently being applied, `our` is the accumulated tree, and
+/// `ancestor` is that commit's parent. For each conflicted path we keep the
+/// `their` side (the newer commit); when `their` is absent the newer commit
+/// deleted the file, so we drop it. Entries are re-added at stage 0 — leaving
+/// the conflict stages in place makes [`git2::Index::write_tree_to`] fail.
+fn resolve_conflicts_theirs_wins(index: &mut git2::Index) -> Result<(), GitError> {
+    if !index.has_conflicts() {
+        return Ok(());
+    }
+
+    // Collect first: the conflict iterator borrows `index` immutably while
+    // `conflict_remove`/`add` need it mutably.
+    let mut resolves: Vec<(Vec<u8>, Option<git2::IndexEntry>)> = Vec::new();
+    for conflict in index.conflicts()? {
+        let conflict = conflict?;
+        let path = conflict
+            .their
+            .as_ref()
+            .or(conflict.our.as_ref())
+            .or(conflict.ancestor.as_ref())
+            .map(|e| e.path.clone());
+        if let Some(path) = path {
+            resolves.push((path, conflict.their));
+        }
+    }
+
+    for (path, their) in resolves {
+        let Ok(p) = std::str::from_utf8(&path) else {
+            continue;
+        };
+        // Drop every conflict stage for the path first — `add` alone leaves the
+        // stage-1/2/3 entries in place and `write_tree_to` then fails with
+        // "not fully merged index".
+        index.conflict_remove(Path::new(p))?;
+        if let Some(mut entry) = their {
+            // Clear the stage bits (top 2 bits of `flags`) → plain stage 0.
+            entry.flags &= 0x0FFF;
+            index.add(&entry)?;
+        }
+    }
+    Ok(())
+}
+
 /// Preferred path for a delta: the new path when present, else the old one
 /// (deleted files).
 fn delta_display_path(delta: &git2::DiffDelta) -> String {
@@ -58,6 +104,26 @@ pub struct CommitFileChange {
     pub path: String,
     /// Change type: `"added"`, `"deleted"`, `"modified"`, `"renamed"`, or `"copied"`.
     pub status: String,
+}
+
+/// Aggregated diff for a set of (possibly non-contiguous) selected commits.
+///
+/// The changed files are `base` (the oldest selection's first parent) →
+/// an in-memory result tree produced by replaying *only* the selected
+/// commits. Commits sitting between the selected ones are therefore
+/// excluded — this is the "precise" counterpart to a plain net diff.
+#[derive(Debug, Clone, Serialize)]
+pub struct AggregatedDiff {
+    /// Files changed between `base_oid` and the aggregated result tree.
+    pub files: Vec<CommitFileChange>,
+    /// OID of the base commit (oldest selection's first parent). Empty when
+    /// the oldest selection is a root commit.
+    pub base_oid: String,
+    /// OID of the aggregated result tree. Empty when `linear` is false.
+    pub result_tree: String,
+    /// Whether the selected commits form a single ancestry chain. When
+    /// false the caller should fall back to the ordinary net diff.
+    pub linear: bool,
 }
 
 /// Complete diff for a single file including all hunks and line-level changes.
@@ -266,6 +332,97 @@ impl Repository {
             });
         }
         Ok(files)
+    }
+
+    /// Aggregated ("precise") diff for a set of selected commits.
+    ///
+    /// Each selected commit's diff — relative to its own first parent — is
+    /// replayed onto an in-memory tree with [`git2::Repository::merge_trees`],
+    /// newest-wins on conflict. Unselected commits between the selections are
+    /// NOT included, so the result contains exactly the selected commits'
+    /// changes. Nothing is written to the working tree or any ref; only
+    /// dangling objects land in the ODB (collected by a later `git gc`).
+    ///
+    /// Returns `linear = false` (with empty `files`/`result_tree`) when the
+    /// selection is not a single ancestry chain; callers should then fall back
+    /// to the ordinary net diff.
+    pub fn aggregated_diff(&self, oids: &[String]) -> Result<AggregatedDiff, GitError> {
+        let repo = self.inner();
+
+        let mut commits: Vec<git2::Commit> = oids
+            .iter()
+            .map(|s| repo.find_commit(git2::Oid::from_str(s)?))
+            .collect::<Result<_, git2::Error>>()?;
+        // Oldest → newest by commit time; ancestry is verified below.
+        commits.sort_by_key(|c| c.time().seconds());
+        commits.dedup_by_key(|c| c.id());
+
+        let not_linear = || AggregatedDiff {
+            files: Vec::new(),
+            base_oid: String::new(),
+            result_tree: String::new(),
+            linear: false,
+        };
+
+        if commits.len() < 2 {
+            return Ok(not_linear());
+        }
+
+        // Single ancestry chain: every newer selection is a descendant of the
+        // one just older than it.
+        for pair in commits.windows(2) {
+            if !repo.graph_descendant_of(pair[1].id(), pair[0].id())? {
+                return Ok(not_linear());
+            }
+        }
+
+        let empty_tree = repo.treebuilder(None)?.write()?;
+
+        // base = oldest selection's first parent (empty tree for a root).
+        let oldest = &commits[0];
+        let base_oid = if oldest.parent_count() > 0 {
+            oldest.parent(0)?.id().to_string()
+        } else {
+            String::new()
+        };
+        let base_tree = if oldest.parent_count() > 0 {
+            oldest.parent(0)?.tree()?
+        } else {
+            repo.find_tree(empty_tree)?
+        };
+
+        let mut acc_tree = base_tree.id();
+        for commit in &commits {
+            let ancestor = if commit.parent_count() > 0 {
+                commit.parent(0)?.tree()?
+            } else {
+                repo.find_tree(empty_tree)?
+            };
+            let theirs = commit.tree()?;
+            let ours = repo.find_tree(acc_tree)?;
+
+            let mut index = repo.merge_trees(&ancestor, &ours, &theirs, None)?;
+            resolve_conflicts_theirs_wins(&mut index)?;
+            acc_tree = index.write_tree_to(repo)?;
+        }
+
+        let result_tree = repo.find_tree(acc_tree)?;
+        let mut diff = repo.diff_tree_to_tree(Some(&base_tree), Some(&result_tree), None)?;
+        detect_renames(&mut diff)?;
+        let files = collect_file_diffs(&diff)?
+            .into_iter()
+            .map(|f| CommitFileChange {
+                path: f.path,
+                status: f.status,
+            })
+            .collect();
+
+        Ok(AggregatedDiff {
+            files,
+            base_oid,
+            result_tree: result_tree.id().to_string(),
+            linear: true,
+        })
     }
 
     /// Return the full diff (with hunks/lines) for a single file in a commit.
@@ -840,6 +997,83 @@ fn compute_line_numbers(old_line: u32, new_line: u32, origin: char) -> (Option<u
 mod tests {
     use super::*;
     use std::fs;
+
+    /// Overwrite `test.txt`, stage it, and commit on the current HEAD.
+    fn commit_test_txt(repo: &Repository, root: &Path, content: &str) {
+        fs::write(root.join("test.txt"), content).unwrap();
+        stage_and_commit(repo, root, "test.txt");
+    }
+
+    fn head_oid(repo: &Repository) -> String {
+        repo.inner().head().unwrap().target().unwrap().to_string()
+    }
+
+    #[test]
+    fn test_aggregated_diff_excludes_unselected_commits() {
+        // A0 (root) → A1 (edit line 2) → B (edit line 3) → C (edit line 1).
+        // Selecting A1 and C (skipping B) must aggregate A1 + C only.
+        let (dir, repo) = create_repo_with_file(); // "line 1\nline 2\nline 3\n"
+        commit_test_txt(&repo, dir.path(), "line 1\nline 2 A1\nline 3\n");
+        let a1 = head_oid(&repo);
+        commit_test_txt(&repo, dir.path(), "line 1\nline 2 A1\nline 3 B\n");
+        commit_test_txt(&repo, dir.path(), "line 1 C\nline 2 A1\nline 3 B\n");
+        let c = head_oid(&repo);
+
+        let agg = repo.aggregated_diff(&[a1, c]).unwrap();
+        assert!(agg.linear);
+        assert_eq!(agg.files.len(), 1);
+        assert_eq!(agg.files[0].path, "test.txt");
+
+        // Read the aggregated tree's content straight back (also exercises
+        // get_file_at_commit's tree-oid support).
+        let merged = repo.get_file_at_commit(&agg.result_tree, "test.txt").unwrap();
+        assert!(merged.contains("line 2 A1"), "includes A1: {merged}");
+        assert!(merged.contains("line 1 C"), "includes C: {merged}");
+        assert!(!merged.contains("line 3 B"), "excludes unselected B: {merged}");
+    }
+
+    #[test]
+    fn test_aggregated_diff_non_linear_falls_back() {
+        let (dir, repo) = create_repo_with_file();
+        commit_test_txt(&repo, dir.path(), "line 1\nline 2 A1\nline 3\n");
+        let a1 = head_oid(&repo);
+
+        // Independent root on another branch → not in A1's ancestry chain.
+        let git_repo = git2::Repository::open(dir.path()).unwrap();
+        let sig = git2::Signature::now("Test", "test@test.com").unwrap();
+        let blob = git_repo.blob(b"other\n").unwrap();
+        let mut tb = git_repo.treebuilder(None).unwrap();
+        tb.insert("other.txt", blob, 0o100644).unwrap();
+        let tree = git_repo.find_tree(tb.write().unwrap()).unwrap();
+        let other = git_repo
+            .commit(Some("refs/heads/other"), &sig, &sig, "other root", &tree, &[])
+            .unwrap()
+            .to_string();
+
+        let agg = repo.aggregated_diff(&[a1, other]).unwrap();
+        assert!(!agg.linear);
+        assert!(agg.files.is_empty());
+        assert!(agg.result_tree.is_empty());
+    }
+
+    #[test]
+    fn test_aggregated_diff_conflict_newest_wins() {
+        // A1 and B both rewrite line 1; C rewrites line 1 again on top of B.
+        // Selecting A1 and C (skipping B) makes A1's change collide with C's
+        // during the replay — the newer commit (C) must win.
+        let (dir, repo) = create_repo_with_file(); // "line 1\nline 2\nline 3\n"
+        commit_test_txt(&repo, dir.path(), "A1 line 1\nline 2\nline 3\n");
+        let a1 = head_oid(&repo);
+        commit_test_txt(&repo, dir.path(), "B line 1\nline 2\nline 3\n");
+        commit_test_txt(&repo, dir.path(), "C line 1\nline 2\nline 3\n");
+        let c = head_oid(&repo);
+
+        let agg = repo.aggregated_diff(&[a1, c]).unwrap();
+        assert!(agg.linear);
+        let merged = repo.get_file_at_commit(&agg.result_tree, "test.txt").unwrap();
+        assert!(merged.starts_with("C line 1"), "newer C wins: {merged}");
+        assert!(!merged.contains("A1 line 1"), "older A1 overwritten: {merged}");
+    }
 
     fn create_repo_with_file() -> (tempfile::TempDir, Repository) {
         let dir = tempfile::tempdir().unwrap();

@@ -85,8 +85,10 @@ impl Repository {
     /// the commit tree, or the blob content is not valid UTF-8 (lossy decode).
     pub fn get_file_at_commit(&self, oid: &str, path: &str) -> Result<String, GitError> {
         let obj = self.inner().revparse_single(oid)?;
-        let commit = obj.peel_to_commit()?;
-        let tree = commit.tree()?;
+        // `peel_to_tree` accepts both a commit (peels to its tree) and a tree
+        // oid directly — the aggregated multi-commit diff's result is a tree
+        // with no commit pointing at it, so tree oids must be supported.
+        let tree = obj.peel_to_tree()?;
         let entry = tree.get_path(std::path::Path::new(path))?;
         let blob = self.inner().find_blob(entry.id())?;
         let content = blob.content();

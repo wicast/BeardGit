@@ -18,8 +18,10 @@
 
 import { writable, get } from "svelte/store";
 import type { GraphViewport, GraphViewOptions, CommitInfo, CommitFileChange } from "../types";
-import { getGraphViewport as apiGetGraphViewport, getCommitDetail as apiGetCommitDetail, getCommitFiles as apiGetCommitFiles, getDiffBetweenCommits, getCommitFileDiff, getUserIdentities as apiGetUserIdentities, getCommitRow as apiGetCommitRow, getFileAtCommit, refreshGraphLayout as apiRefreshGraphLayout } from "../api/tauri";
-import { activeField, getActiveRepoState } from "./repo-state";
+import { getGraphViewport as apiGetGraphViewport, getCommitDetail as apiGetCommitDetail, getCommitFiles as apiGetCommitFiles, getDiffBetweenCommits, getCommitFileDiff, getUserIdentities as apiGetUserIdentities, getCommitRow as apiGetCommitRow, getFileAtCommit, refreshGraphLayout as apiRefreshGraphLayout, getAggregatedDiff as apiGetAggregatedDiff } from "../api/tauri";
+import { activeField, getActiveRepoState, type GraphSlice } from "./repo-state";
+import { addToast } from "./toast";
+import * as m from "$lib/paraglide/messages";
 
 /** Holds raw file content for the DiffEditor panel. */
 export interface RawDiffContent {
@@ -123,6 +125,9 @@ export const selectionAnchor = activeField<string | null>((rs) => rs.graph.selec
 export const multiCommits = activeField<CommitInfo[]>((rs) => rs.graph.multiCommits);
 export const multiBaseOid = activeField<string | null>((rs) => rs.graph.multiBaseOid);
 export const multiTipOid = activeField<string | null>((rs) => rs.graph.multiTipOid);
+export const aggregatePrecise = activeField<boolean>((rs) => rs.graph.aggregatePrecise);
+export const aggregateBaseOid = activeField<string | null>((rs) => rs.graph.aggregateBaseOid);
+export const aggregateResultTree = activeField<string | null>((rs) => rs.graph.aggregateResultTree);
 export const aggregatedFiles = activeField<CommitFileChange[]>((rs) => rs.graph.aggregatedFiles);
 export const loadingAggregated = activeField<boolean>((rs) => rs.graph.loadingAggregated);
 
@@ -323,28 +328,25 @@ export async function refreshAndReloadGraph(): Promise<void> {
   reconcileViewport(fresh);
 }
 
-/** Select a commit by OID, fetching detail + files in parallel. Uses last-wins guard.
- *  Captures the active repo's slice up front so a late response lands in the
- *  repo it belongs to even if the user switches tabs mid-flight; the
- *  per-slice `selectedOid` still cancels an older selection superseded by a
- *  newer one in the SAME repo. */
-export async function selectCommit(oid: string) {
-  const slice = getActiveRepoState().graph;
-  // A plain click leaves multi-select mode. Invalidate any in-flight
-  // aggregation and drop the multi-commit state before selecting.
-  slice.multiVersion.update((v) => v + 1);
-  slice.selectedOids.set([]);
-  slice.selectionAnchor.set(oid);
+/** Drop the multi-commit aggregate fields without touching the selection. */
+function resetMultiAggregate(slice: GraphSlice): void {
   slice.multiCommits.set([]);
   slice.aggregatedFiles.set([]);
   slice.multiBaseOid.set(null);
   slice.multiTipOid.set(null);
+  slice.aggregatePrecise.set(false);
+  slice.aggregateBaseOid.set(null);
+  slice.aggregateResultTree.set(null);
   slice.loadingAggregated.set(false);
   slice.fileDiffPanel.set(null);
   slice.loadingFileDiff.set(false);
-  slice.selectedOid.set(oid);
-  slice.selectedCommit.set(null);
-  slice.selectedCommitFiles.set([]);
+}
+
+/**
+ * Load a commit's detail + files into the slice. Guarded by `selectedOid` so a
+ * late response is dropped when another selection superseded it.
+ */
+async function loadCommitDetail(slice: GraphSlice, oid: string): Promise<void> {
   try {
     const [commit, files] = await Promise.all([
       apiGetCommitDetail(oid),
@@ -359,22 +361,109 @@ export async function selectCommit(oid: string) {
   }
 }
 
+/** Select a commit by OID, fetching detail + files in parallel. Uses last-wins guard.
+ *  Captures the active repo's slice up front so a late response lands in the
+ *  repo it belongs to even if the user switches tabs mid-flight; the
+ *  per-slice `selectedOid` still cancels an older selection superseded by a
+ *  newer one in the SAME repo. */
+export async function selectCommit(oid: string) {
+  const slice = getActiveRepoState().graph;
+  // A plain click leaves multi-select mode. Invalidate any in-flight
+  // aggregation and drop the multi-commit state before selecting.
+  slice.multiVersion.update((v) => v + 1);
+  slice.selectedOids.set([]);
+  slice.selectionAnchor.set(oid);
+  resetMultiAggregate(slice);
+  slice.selectedOid.set(oid);
+  slice.selectedCommit.set(null);
+  slice.selectedCommitFiles.set([]);
+  await loadCommitDetail(slice, oid);
+}
+
 /** Commit-row shape needed for range selection (graph display order). */
 type RangeNode = { oid: string; row: number };
 
-/** Keep OIDs in graph display order (newest first) regardless of click order. */
-function orderedByGraph(oids: string[], nodes: RangeNode[]): string[] {
-  if (nodes.length === 0) return oids;
-  const rowById = new Map(nodes.map((n) => [n.oid, n.row]));
-  return [...oids].sort(
-    (a, b) => (rowById.get(a) ?? Infinity) - (rowById.get(b) ?? Infinity),
+/**
+ * Order a selection newest-first using the graph rows from the backend, and
+ * report whether the selected commits sit on adjacent rows.
+ *
+ * Ordering here — not from the caller's click order or the loaded viewport
+ * nodes — matters: Ctrl-clicks can arrive oldest-first, and some OIDs may sit
+ * outside the currently loaded window.
+ */
+async function orderSelectionByRow(
+  oids: string[],
+): Promise<{ oids: string[]; contiguous: boolean }> {
+  const rows = await Promise.all(
+    oids.map((oid) => apiGetCommitRow(oid).catch(() => null)),
   );
+  const ordered = oids
+    .map((oid, i) => ({ oid, row: rows[i] }))
+    .sort((a, b) => (a.row ?? Infinity) - (b.row ?? Infinity))
+    .map((p) => p.oid);
+  const known = rows
+    .filter((r): r is number => r !== null)
+    .sort((a, b) => a - b);
+  let contiguous = known.length === rows.length && known.length > 0;
+  for (let i = 1; i < known.length; i++) {
+    if (known[i] - known[i - 1] !== 1) {
+      contiguous = false;
+      break;
+    }
+  }
+  return { oids: ordered, contiguous };
+}
+
+/** Above this many selected commits, skip the precise replay (O(N) merges)
+ *  and fall back to the cheap two-endpoint net diff. */
+const MAX_PRECISE_COMMITS = 200;
+
+/** A precise aggregate ready to drop into the graph slice. */
+type PreciseAggregate = {
+  files: CommitFileChange[];
+  base: string | null;
+  tree: string;
+};
+
+/** Toast that we fell back to the net diff (cross-branch or oversized). */
+function notifyPreciseFallback(): void {
+  addToast({ type: "warning", message: m.multi_commit_precise_fallback() });
 }
 
 /**
- * Enter multi-select with a concrete set of commits (graph order, newest
- * first). Bumps the version guard so any earlier in-flight aggregation is
- * discarded; one or zero commits fall back to the ordinary single detail.
+ * Replay the selected commits on the backend (git2 merge_trees) so only their
+ * own changes are aggregated. Returns null — after toasting — when the
+ * selection isn't a single branch or the call fails, so the caller falls back
+ * to the net diff. The version guard keeps a stale response off the store.
+ */
+async function computePreciseAggregate(
+  oids: string[],
+  version: number,
+  slice: GraphSlice,
+): Promise<PreciseAggregate | null> {
+  try {
+    const agg = await apiGetAggregatedDiff(oids);
+    if (get(slice.multiVersion) !== version) return null;
+    if (!agg.linear || !agg.result_tree) {
+      notifyPreciseFallback();
+      return null;
+    }
+    return {
+      files: agg.files,
+      base: agg.base_oid || null,
+      tree: agg.result_tree,
+    };
+  } catch {
+    if (get(slice.multiVersion) === version) notifyPreciseFallback();
+    return null;
+  }
+}
+
+/**
+ * Enter multi-select with a concrete set of commits (any order — ordered
+ * newest-first internally from graph rows). Bumps the version guard so an
+ * earlier in-flight aggregation is discarded; one or zero commits fall back
+ * to the ordinary single detail.
  */
 async function applyMultiSelection(
   oids: string[],
@@ -385,56 +474,96 @@ async function applyMultiSelection(
   slice.multiVersion.set(version);
   slice.fileDiffPanel.set(null);
   slice.loadingFileDiff.set(false);
-  slice.selectionAnchor.set(anchor);
 
   if (oids.length < 2) {
-    if (oids.length === 1) await selectCommit(oids[0]);
-    else clearCommitSelection();
-    // selectCommit/clearCommitSelection wipe the list; restore the single
-    // OID so a second Ctrl-click can grow it into a multi-selection.
-    slice.selectedOids.set(oids);
+    if (oids.length === 1) {
+      // Record the selection synchronously: loading the single commit's
+      // detail must not block a fast second Ctrl-click from growing this
+      // into a multi-selection.
+      slice.selectedOids.set(oids);
+      slice.selectionAnchor.set(oids[0]);
+      resetMultiAggregate(slice);
+      slice.selectedOid.set(oids[0]);
+      slice.selectedCommit.set(null);
+      slice.selectedCommitFiles.set([]);
+      void loadCommitDetail(slice, oids[0]);
+    } else {
+      clearCommitSelection();
+    }
     return;
   }
 
-  slice.selectedOids.set(oids);
+  // Order newest-first from the backend graph rows; Ctrl-clicks can arrive in
+  // either direction and some OIDs may be outside the loaded viewport.
+  const ordered = await orderSelectionByRow(oids);
+  if (get(slice.multiVersion) !== version) return;
+  const sortedOids = ordered.oids;
+  const contiguous = ordered.contiguous;
+
+  slice.selectionAnchor.set(anchor);
+  slice.selectedOids.set(sortedOids);
   slice.selectedCommit.set(null);
   slice.selectedCommitFiles.set([]);
-  slice.multiCommits.set([]);
-  slice.aggregatedFiles.set([]);
-  slice.multiBaseOid.set(null);
-  slice.multiTipOid.set(null);
+  // Drop the single-commit focus so a late detail load from the first
+  // Ctrl-click cannot repopulate the single pane mid-multi-selection.
+  slice.selectedOid.set(null);
+  resetMultiAggregate(slice);
   slice.loadingAggregated.set(true);
 
   try {
-    const tip = oids[0];
-    const earliest = oids[oids.length - 1];
-    const commits = await Promise.all(oids.map((oid) => apiGetCommitDetail(oid)));
+    const tip = sortedOids[0];
+    const earliest = sortedOids[sortedOids.length - 1];
+    const commits = await Promise.all(sortedOids.map((oid) => apiGetCommitDetail(oid)));
     if (get(slice.multiVersion) !== version) return;
 
-    // base = first parent of the oldest selected commit: the state just
-    // before the selection begins. tip = newest selected commit. The net
-    // diff between them is the sum of the selected commits.
-    const base = commits[commits.length - 1]?.parents?.[0] ?? null;
-    let files: CommitFileChange[];
-    if (base) {
-      files = await getDiffBetweenCommits(base, tip);
-    } else {
-      // Root commit has no parent, and diff_commits needs two real OIDs.
-      // Combine the root's own files with the diff from root to tip.
-      const [rootFiles, rest] = await Promise.all([
-        apiGetCommitFiles(earliest).catch(() => [] as CommitFileChange[]),
-        getDiffBetweenCommits(earliest, tip).catch(() => [] as CommitFileChange[]),
-      ]);
-      const byPath = new Map<string, CommitFileChange>();
-      for (const f of rootFiles) byPath.set(f.path, f);
-      for (const f of rest) byPath.set(f.path, f);
-      files = [...byPath.values()];
+    // Non-contiguous selections need the precise replay (only the selected
+    // commits). Contiguous ones already equal the net diff; an oversized
+    // selection stays on the net diff to avoid an O(N) merge storm.
+    let precise: PreciseAggregate | null = null;
+    if (!contiguous) {
+      if (sortedOids.length > MAX_PRECISE_COMMITS) {
+        notifyPreciseFallback();
+      } else {
+        precise = await computePreciseAggregate(sortedOids, version, slice);
+        if (get(slice.multiVersion) !== version) return;
+      }
     }
-    if (get(slice.multiVersion) !== version) return;
+
+    let files: CommitFileChange[];
+    if (precise) {
+      files = precise.files;
+      slice.aggregatePrecise.set(true);
+      slice.aggregateBaseOid.set(precise.base);
+      slice.aggregateResultTree.set(precise.tree);
+      slice.multiBaseOid.set(precise.base);
+      slice.multiTipOid.set(tip);
+    } else {
+      // Net diff: base = first parent of the oldest selection, tip = newest.
+      // This is exact for contiguous selections and the fallback otherwise.
+      const base = commits[commits.length - 1]?.parents?.[0] ?? null;
+      if (base) {
+        files = await getDiffBetweenCommits(base, tip);
+      } else {
+        // Root commit has no parent, and diff_commits needs two real OIDs.
+        // Combine the root's own files with the diff from root to tip.
+        const [rootFiles, rest] = await Promise.all([
+          apiGetCommitFiles(earliest).catch(() => [] as CommitFileChange[]),
+          getDiffBetweenCommits(earliest, tip).catch(() => [] as CommitFileChange[]),
+        ]);
+        const byPath = new Map<string, CommitFileChange>();
+        for (const f of rootFiles) byPath.set(f.path, f);
+        for (const f of rest) byPath.set(f.path, f);
+        files = [...byPath.values()];
+      }
+      if (get(slice.multiVersion) !== version) return;
+      slice.aggregatePrecise.set(false);
+      slice.aggregateBaseOid.set(null);
+      slice.aggregateResultTree.set(null);
+      slice.multiBaseOid.set(base);
+      slice.multiTipOid.set(tip);
+    }
 
     slice.multiCommits.set(commits);
-    slice.multiBaseOid.set(base);
-    slice.multiTipOid.set(tip);
     slice.aggregatedFiles.set(files);
   } catch {
     if (get(slice.multiVersion) !== version) return;
@@ -445,16 +574,24 @@ async function applyMultiSelection(
   }
 }
 
-/** Ctrl/Meta-click: toggle a commit in the selection. `nodes` is the current
- *  graph window, used to keep the selection in display order (newest first). */
-export function toggleCommitSelection(oid: string, nodes: RangeNode[] = []) {
+/** Ctrl/Meta-click: toggle a commit in the selection.
+ *
+ *  A plain-click single selection is promoted into the multi-selection on the
+ *  first Ctrl-click, so the previously focused commit and the clicked one both
+ *  stay selected (standard file-manager semantics). The list is re-ordered
+ *  newest-first internally, so clicks may arrive in either direction. */
+export function toggleCommitSelection(oid: string) {
   const slice = getActiveRepoState().graph;
   const current = get(slice.selectedOids);
-  const next = current.includes(oid)
-    ? current.filter((o) => o !== oid)
-    : [...current, oid];
+  // No multi-selection yet: seed it from the single-select focus (unless the
+  // user Ctrl-clicked that very commit, which keeps it single-selected).
+  const focused = current.length === 0 ? get(slice.selectedOid) : null;
+  const base = focused && focused !== oid ? [focused] : current;
+  const next = base.includes(oid)
+    ? base.filter((o) => o !== oid)
+    : [...base, oid];
   const anchor = get(slice.selectionAnchor) ?? oid;
-  void applyMultiSelection(orderedByGraph(next, nodes), anchor, slice);
+  void applyMultiSelection(next, anchor, slice);
 }
 
 /**
@@ -498,6 +635,9 @@ export function clearCommitSelection() {
   slice.multiCommits.set([]);
   slice.multiBaseOid.set(null);
   slice.multiTipOid.set(null);
+  slice.aggregatePrecise.set(false);
+  slice.aggregateBaseOid.set(null);
+  slice.aggregateResultTree.set(null);
   slice.aggregatedFiles.set([]);
   slice.loadingAggregated.set(false);
   slice.fileDiffPanel.set(null);
@@ -514,13 +654,18 @@ export function clearCommitSelection() {
 export async function openAggregatedFileDiff(path: string) {
   const slice = getActiveRepoState().graph;
   const version = get(slice.multiVersion);
-  const tip = get(slice.multiTipOid);
-  const base = get(slice.multiBaseOid);
-  if (!tip) return;
+  // Precise mode diffs the aggregated result tree against the base commit
+  // (get_file_at_commit accepts a tree oid); net mode diffs the newest
+  // selected commit against the oldest selection's parent.
+  const precise = get(slice.aggregatePrecise);
+  const resultTree = get(slice.aggregateResultTree);
+  const newSide = precise && resultTree ? resultTree : get(slice.multiTipOid);
+  const oldSide = precise ? get(slice.aggregateBaseOid) : get(slice.multiBaseOid);
+  if (!newSide) return;
   slice.loadingFileDiff.set(true);
   slice.fileDiffPanel.set(null);
   try {
-    const panel = await fetchDiffSides(tip, base, path);
+    const panel = await fetchDiffSides(newSide, oldSide, path);
     if (get(slice.multiVersion) !== version) return;
     slice.fileDiffPanel.set(panel);
   } finally {

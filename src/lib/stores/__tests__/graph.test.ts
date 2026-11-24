@@ -18,6 +18,7 @@ vi.mock("../../api/tauri", () => ({
   getCommitRow: vi.fn(),
   getFileAtCommit: vi.fn(),
   getFileAtCommitText: vi.fn(),
+  getAggregatedDiff: vi.fn(),
 }));
 
 import {
@@ -32,8 +33,10 @@ import {
   aggregatedFiles,
   multiBaseOid,
   multiTipOid,
+  aggregatePrecise,
   fileDiffPanel,
   toggleCommitSelection,
+  selectCommit,
   selectCommitRange,
   clearCommitSelection,
   openAggregatedFileDiff,
@@ -46,7 +49,10 @@ import {
   getCommitFiles,
   getDiffBetweenCommits,
   getFileAtCommit,
+  getCommitRow,
+  getAggregatedDiff,
 } from "../../api/tauri";
+import { toasts } from "../toast";
 
 function makeNode(oid: string): LayoutNode {
   return {
@@ -222,6 +228,14 @@ describe("multi-commit selection", () => {
     vi.mocked(getDiffBetweenCommits).mockResolvedValue([
       { path: "a.ts", status: "M" },
     ]);
+    // Default: c2 is newer than c1 (matching the oid semantics below) and the
+    // rows are adjacent, so the cheap net-diff path is used. Precise-path
+    // tests override this.
+    vi.mocked(getCommitRow).mockImplementation(async (oid: string) => {
+      const idx = ["c2", "c1", "c3", "head", "root"].indexOf(oid);
+      return idx === -1 ? null : idx;
+    });
+    toasts.set([]);
   });
 
   it("aggregates the net diff (base = oldest parent, tip = newest) for a Ctrl selection", async () => {
@@ -242,9 +256,9 @@ describe("multi-commit selection", () => {
       { oid: "c2", row: 0 },
       { oid: "c1", row: 1 },
     ];
-    toggleCommitSelection("c1", nodes);
+    toggleCommitSelection("c1");
     await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c1"]));
-    toggleCommitSelection("c2", nodes);
+    toggleCommitSelection("c2");
     await vi.waitFor(() => expect(get(aggregatedFiles).length).toBe(1));
 
     expect(get(selectedOids)).toEqual(["c2", "c1"]);
@@ -253,6 +267,11 @@ describe("multi-commit selection", () => {
   });
 
   it("selects the contiguous range between anchor and target with Shift", async () => {
+    // Make the three range rows adjacent and match the node order below.
+    vi.mocked(getCommitRow).mockImplementation(async (oid: string) => {
+      const idx = ["c1", "c2", "c3"].indexOf(oid);
+      return idx === -1 ? null : idx;
+    });
     toggleCommitSelection("c1");
     await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c1"]));
 
@@ -308,5 +327,139 @@ describe("multi-commit selection", () => {
     });
     expect(getFileAtCommit).toHaveBeenCalledWith("base", "a.ts");
     expect(getFileAtCommit).toHaveBeenCalledWith("c2", "a.ts");
+  });
+
+  it("uses the precise aggregate for a non-contiguous selection", async () => {
+    // c2 and c1 are NOT adjacent (rows 0 and 2) → precise replay.
+    vi.mocked(getCommitRow).mockImplementation(async (oid: string) =>
+      oid === "c2" ? 0 : oid === "c1" ? 2 : null,
+    );
+    vi.mocked(getAggregatedDiff).mockResolvedValue({
+      files: [{ path: "b.ts", status: "M" }],
+      base_oid: "base",
+      result_tree: "tree-oid",
+      linear: true,
+    });
+
+    toggleCommitSelection("c2");
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c2"]));
+    toggleCommitSelection("c1");
+    await vi.waitFor(() => expect(get(aggregatePrecise)).toBe(true));
+
+    expect(getAggregatedDiff).toHaveBeenCalledWith(["c2", "c1"]);
+    expect(get(aggregatedFiles)).toEqual([{ path: "b.ts", status: "M" }]);
+    expect(get(multiBaseOid)).toBe("base");
+    expect(get(multiTipOid)).toBe("c2");
+    // The precise path must not fall back to the two-endpoint net diff.
+    expect(getDiffBetweenCommits).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the net diff when the selection spans branches", async () => {
+    vi.mocked(getCommitRow).mockImplementation(async (oid: string) =>
+      oid === "c2" ? 0 : oid === "c1" ? 2 : null,
+    );
+    vi.mocked(getAggregatedDiff).mockResolvedValue({
+      files: [],
+      base_oid: "",
+      result_tree: "",
+      linear: false,
+    });
+
+    toggleCommitSelection("c2");
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c2"]));
+    toggleCommitSelection("c1");
+    await vi.waitFor(() => expect(get(aggregatedFiles).length).toBe(1));
+
+    expect(get(aggregatePrecise)).toBe(false);
+    expect(getDiffBetweenCommits).toHaveBeenCalledWith("base", "c2");
+    expect(get(toasts).some((t) => t.type === "warning")).toBe(true);
+  });
+
+  it("falls back to the net diff above the precise-selection budget", async () => {
+    // 201 commits (over the 200 cap) on non-adjacent rows → no replay.
+    const oids = Array.from({ length: 201 }, (_, i) => `x${i}`);
+    vi.mocked(getCommitDetail).mockImplementation(async (oid: string) => detail(oid, []));
+    vi.mocked(getCommitRow).mockImplementation(async (oid: string) => oids.indexOf(oid) * 2);
+
+    toggleCommitSelection("x0");
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["x0"]));
+
+    selectCommitRange(
+      "x200",
+      oids.map((oid, i) => ({ oid, row: i })),
+    );
+    await vi.waitFor(() => expect(get(aggregatedFiles).length).toBeGreaterThan(0));
+
+    expect(getAggregatedDiff).not.toHaveBeenCalled();
+    expect(get(aggregatePrecise)).toBe(false);
+    expect(get(toasts).some((t) => t.type === "warning")).toBe(true);
+  });
+
+  it("supports Ctrl-selecting from the oldest commit upward", async () => {
+    // Reverse of the common order: pick the oldest, then a newer one.
+    const nodes = [
+      { oid: "c3", row: 0 },
+      { oid: "c2", row: 1 },
+      { oid: "c1", row: 2 },
+    ];
+    vi.mocked(getCommitRow).mockImplementation(async (oid: string) => {
+      const idx = nodes.findIndex((n) => n.oid === oid);
+      return idx === -1 ? null : idx;
+    });
+    vi.mocked(getCommitDetail).mockImplementation(async (oid: string) =>
+      detail(oid, oid === "c1" ? ["base"] : ["c1"]),
+    );
+
+    toggleCommitSelection("c1");
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c1"]));
+    toggleCommitSelection("c3");
+    await vi.waitFor(() => expect(get(aggregatedFiles).length).toBe(1));
+
+    expect(get(selectedOids)).toEqual(["c3", "c1"]);
+    expect(get(multiTipOid)).toBe("c3");
+    expect(get(multiBaseOid)).toBe("base");
+  });
+
+  it("promotes a plain-clicked commit into the first Ctrl-click multi-selection", async () => {
+    vi.mocked(getCommitRow).mockImplementation(async (oid: string) =>
+      oid === "c3" ? 0 : oid === "c1" ? 1 : null,
+    );
+    vi.mocked(getCommitDetail).mockImplementation(async (oid: string) =>
+      detail(oid, oid === "c1" ? ["base"] : ["c1"]),
+    );
+
+    // Plain click c3 first — it becomes the single-select focus only.
+    await selectCommit("c3");
+    expect(get(selectedOids)).toEqual([]);
+    expect(get(multiTipOid)).toBeNull();
+
+    // The first Ctrl-click must keep c3 and add c1.
+    toggleCommitSelection("c1");
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c3", "c1"]));
+
+    expect(get(multiTipOid)).toBe("c3");
+    expect(get(multiBaseOid)).toBe("base");
+    expect(get(aggregatedFiles).length).toBe(1);
+  });
+
+  it("keeps both commits when two Ctrl-clicks land before the first detail loads", async () => {
+    const nodes = [
+      { oid: "c3", row: 0 },
+      { oid: "c2", row: 1 },
+      { oid: "c1", row: 2 },
+    ];
+    vi.mocked(getCommitRow).mockImplementation(async (oid: string) => {
+      const idx = nodes.findIndex((n) => n.oid === oid);
+      return idx === -1 ? null : idx;
+    });
+    vi.mocked(getCommitDetail).mockImplementation(async (oid: string) =>
+      detail(oid, oid === "c1" ? ["base"] : ["c1"]),
+    );
+
+    // No await between the clicks — reproduces rapid Ctrl-clicking.
+    toggleCommitSelection("c1");
+    toggleCommitSelection("c3");
+
+    await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c3", "c1"]));
   });
 });

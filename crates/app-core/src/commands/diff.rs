@@ -141,6 +141,31 @@ pub async fn get_commit_full_diff(
     .map_err(IpcError::from)
 }
 
+/// Aggregated ("precise") diff for a set of selected commits.
+///
+/// Replays only the selected commits onto an in-memory tree so commits
+/// between the selections are excluded. Returns `linear = false` when the
+/// selection is not a single ancestry chain; callers fall back to the net
+/// diff in that case.
+///
+/// # Parameters
+/// - `oids` – Selected commit SHAs (any order).
+#[tauri::command]
+#[instrument(skip(state), name = "cmd::diff::aggregated_diff")]
+pub async fn get_aggregated_diff(
+    oids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<git_engine::AggregatedDiff, IpcError> {
+    let repo_path = get_active_project_path(&state)?;
+    tokio::task::spawn_blocking(move || {
+        let repo = git_engine::Repository::open(repo_path).map_err(|e| e.to_string())?;
+        repo.aggregated_diff(&oids).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(IpcError::from)
+}
+
 /// Structured result for [`get_file_at_commit`].
 ///
 /// Uses an internally-tagged enum so the IPC payload serialises as
