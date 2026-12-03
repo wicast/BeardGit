@@ -66,6 +66,14 @@
       category: "general",
       anchor: "diff-line-wrapping",
     },
+    {
+      id: "general.diff-char-level",
+      label: "Highlight exact characters in diffs",
+      description:
+        "Highlight the exact changed characters inside a line instead of marking the whole line, so you can see the precise modification position.",
+      category: "general",
+      anchor: "diff-char-level",
+    },
   ];
 </script>
 
@@ -78,6 +86,8 @@
     updateDiffShowWhitespace,
     diffLineWrapping,
     updateDiffLineWrapping,
+    diffCharLevel,
+    updateDiffCharLevel,
   } from "$lib/stores/diffSettings";
 
   async function handleToggleDiffWhitespace(event: Event) {
@@ -95,6 +105,15 @@
     const input = event.target as HTMLInputElement;
     try {
       await updateDiffLineWrapping(input.checked);
+    } catch {
+      input.checked = !input.checked;
+    }
+  }
+
+  async function handleToggleDiffCharLevel(event: Event) {
+    const input = event.target as HTMLInputElement;
+    try {
+      await updateDiffCharLevel(input.checked);
     } catch {
       input.checked = !input.checked;
     }
@@ -138,6 +157,20 @@
           testid="diff-line-wrapping-toggle"
           checked={$diffLineWrapping}
           onchange={handleToggleDiffLineWrapping}
+        />
+      </FormRow>
+    </div>
+    <div data-setting-anchor="diff-char-level">
+      <FormRow
+        label={m.settings_general_diff_char_level_label()}
+        for="diff-char-level-toggle"
+        helperText={m.settings_general_diff_char_level_hint()}
+      >
+        <Switch
+          id="diff-char-level-toggle"
+          testid="diff-char-level-toggle"
+          checked={$diffCharLevel}
+          onchange={handleToggleDiffCharLevel}
         />
       </FormRow>
     </div>

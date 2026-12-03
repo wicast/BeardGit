@@ -172,6 +172,35 @@ function buildChromeTheme(isDark: boolean): Extension {
 }
 
 // ---------------------------------------------------------------------------
+// Character-level diff highlighting (opt-in)
+// ---------------------------------------------------------------------------
+
+/**
+ * Make the merge view's intra-line change marks visible.
+ *
+ * `@codemirror/merge` already computes character-level changes and tags
+ * them with `.cm-changedText`; `buildChromeTheme` deliberately hides those
+ * marks so the default diff is a calm whole-line view. This extension is
+ * layered on top only for diff views whose "highlight exact characters"
+ * setting is on, and overrides that hiding rule with a token-derived
+ * background so changed characters stand out against the line tint.
+ */
+export function createCharDiffTheme(): Extension {
+  return EditorView.theme(
+    {
+      '&.cm-merge-a .cm-changedText': {
+        background: 'color-mix(in srgb, var(--accent-red) 45%, transparent) !important',
+        borderRadius: '2px',
+      },
+      '&.cm-merge-b .cm-changedText': {
+        background: 'color-mix(in srgb, var(--accent-green) 45%, transparent) !important',
+        borderRadius: '2px',
+      },
+    },
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Syntax highlighting
 // ---------------------------------------------------------------------------
 

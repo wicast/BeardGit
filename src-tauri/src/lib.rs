@@ -519,6 +519,8 @@ pub fn run() {
             app_core::commands::set_diff_show_whitespace,
             app_core::commands::get_diff_line_wrapping,
             app_core::commands::set_diff_line_wrapping,
+            app_core::commands::get_diff_char_level,
+            app_core::commands::set_diff_char_level,
             app_core::commands::get_editor_preferences,
             app_core::commands::set_editor_preferences,
             // Terminal

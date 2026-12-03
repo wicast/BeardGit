@@ -1179,6 +1179,8 @@
   "settings_general_diff_show_whitespace_hint": "Render spaces as · and tabs as → so whitespace-only edits are visible.",
   "settings_general_diff_line_wrapping_label": "Wrap long lines in diffs",
   "settings_general_diff_line_wrapping_hint": "Soft-wrap long lines so the entire content stays visible. When off, diffs render with a horizontal scrollbar. Independent from the editor's own line-wrapping preference.",
+  "settings_general_diff_char_level_label": "Highlight exact characters in diffs",
+  "settings_general_diff_char_level_hint": "Highlight the exact changed characters inside a changed line instead of marking the whole line, so you can see the precise modification position.",
   "settings_git_section_title": "Git configuration",
   "settings_git_section_description": "Inline editor for local + global Git config.",
   "settings_signing_title": "Commit signing",

@@ -15,12 +15,16 @@
   import { MergeView } from '@codemirror/merge';
   import { EditorView, highlightWhitespace, lineNumbers } from '@codemirror/view';
   import { EditorState, type Extension } from '@codemirror/state';
-  import { createCodemirrorTheme } from './codemirror-theme';
+  import { createCodemirrorTheme, createCharDiffTheme } from './codemirror-theme';
   import { getLanguageExtensionName, loadLanguageExtension } from './language-support';
   import type { ThemeEditorData } from '$lib/types';
   import { diffCommentsLayer, type DiffCommentsLayerProps } from './diff-comments-layer';
   import IconButton from '$lib/components/ui/IconButton.svelte';
-  import { diffShowWhitespace, diffLineWrapping } from '$lib/stores/diffSettings';
+  import {
+    diffShowWhitespace,
+    diffLineWrapping,
+    diffCharLevel,
+  } from '$lib/stores/diffSettings';
 
   interface Props {
     oldContent: string;
@@ -112,7 +116,12 @@
     const langName = getLanguageExtensionName(filename);
     const langExt = langName ? await loadLanguageExtension(langName) : null;
 
-    const theme = createCodemirrorTheme(isDark);
+    // Character-level diff: @codemirror/merge already tags the exact
+    // changed characters with .cm-changedText, but the base theme hides
+    // them. Layer the opt-in theme on top when the setting is on.
+    const theme = $diffCharLevel
+      ? [createCodemirrorTheme(isDark), createCharDiffTheme()]
+      : createCodemirrorTheme(isDark);
     const sharedExtensions: Extension[] = [
       theme,
       lineNumbers(),
@@ -167,6 +176,9 @@
     // Line-wrapping toggle — same story; rebuild so EditorView.lineWrapping
     // gets added/removed when the user flips the Settings toggle.
     const _wrap = $diffLineWrapping;
+    // Character-level toggle — rebuild so the extra theme extension is
+    // added or removed in place, like the two flags above.
+    const _charLevel = $diffCharLevel;
 
     if (!containerEl || placeholder) return;
 

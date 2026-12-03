@@ -11,7 +11,8 @@
   import ConfirmDialog from "$lib/components/common/ConfirmDialog.svelte";
   import EmptyState from "$lib/components/common/EmptyState.svelte";
   import { Button, Checkbox, IconButton } from "$lib/components/ui";
-  import { diffLineWrapping } from "$lib/stores/diffSettings";
+  import { diffLineWrapping, diffCharLevel } from "$lib/stores/diffSettings";
+  import { buildIntraLineRanges } from "$lib/utils/intra-line-diff";
   import {
     FULL_FILE_CONTEXT,
     setStagingDiffExpanded,
@@ -42,6 +43,17 @@
       cancelled = true;
     };
   });
+
+  /**
+   * Character-level change spans per hunk, keyed by line index. Empty
+   * when the setting is off — the renderer then falls back to the plain
+   * whole-line markup, keeping the toggle a true on/off switch.
+   */
+  let charRanges = $derived(
+    $diffCharLevel
+      ? diff.hunks.map((hunk) => buildIntraLineRanges(hunk.lines))
+      : [],
+  );
 
   /** Track which lines are selected per hunk: Map<hunkIndex, Set<lineIndex>> */
   let selectedLines = $state(new Map<number, Set<number>>());
@@ -439,7 +451,7 @@
                 class:origin-remove={line.origin === "-"}
               >{line.origin}</span>
               <!-- eslint-disable-next-line svelte/no-at-html-tags -- highlightLineHtml escapes all source text -->
-              <span class="line-content">{@html highlightLineHtml(lineParser, line.content)}</span>
+              <span class="line-content">{@html highlightLineHtml(lineParser, line.content, charRanges[hunkIdx]?.get(lineIdx), line.origin === "+" ? "add" : "remove")}</span>
             </div>
           {/each}
         </div>
@@ -726,6 +738,27 @@
        them. Vertical centring comes from the parent .line row. */
     display: block;
     min-width: 0;
+  }
+
+  /* Character-level marks are injected as raw HTML by highlightLineHtml,
+     so they need :global to escape Svelte's stylesheet scoping. The tinted
+     line background stays behind them; the stronger overlay + outline
+     pinpoints the exact characters that changed. */
+  .line-content :global(.char-diff-add),
+  .line-content :global(.char-diff-remove) {
+    border-radius: 2px;
+    padding: 0 1px;
+    box-decoration-break: clone;
+  }
+
+  .line-content :global(.char-diff-add) {
+    background: color-mix(in srgb, var(--accent-green) 40%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-green) 60%, transparent);
+  }
+
+  .line-content :global(.char-diff-remove) {
+    background: color-mix(in srgb, var(--accent-red) 40%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-red) 60%, transparent);
   }
 
   /* Wrap mode: let long lines break across multiple visual rows so the

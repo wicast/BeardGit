@@ -831,6 +831,20 @@ export async function setDiffLineWrapping(enabled: boolean): Promise<void> {
 }
 
 /**
+ * Return whether diff views highlight the exact changed characters inside
+ * a changed line instead of only marking the whole line. Default `true`.
+ * Persisted in `AppConfig::diff_char_level`.
+ */
+export async function getDiffCharLevel(): Promise<boolean> {
+  return invoke<boolean>("get_diff_char_level");
+}
+
+/** Persist the `diff_char_level` preference. */
+export async function setDiffCharLevel(enabled: boolean): Promise<void> {
+  return invoke<void>("set_diff_char_level", { enabled });
+}
+
+/**
  * Read the persisted editor preferences (Settings → Editor). The Rust
  * struct lives on `AppConfig::editor_preferences`. PR3 consumes the
  * returned shape to gate CodeMirror extensions in the in-app editor.

@@ -23,6 +23,7 @@ import {
   getLanguageExtensionName,
   loadLanguageExtension,
 } from "./language-support";
+import type { CharRange } from "$lib/utils/intra-line-diff";
 
 /** Per-language parser cache (`null` = pack has no usable lezer parser). */
 const parserCache = new Map<string, Parser | null>();
@@ -53,27 +54,47 @@ function escapeHtml(s: string): string {
  * Highlight a single line to an HTML string (all text HTML-escaped).
  * Falls back to the escaped plain line when there's no parser or the
  * parse throws.
+ *
+ * When `range` is given, the characters in `[from, to)` are wrapped in a
+ * `char-diff-*` span so the exact edit position is visible. Each segment
+ * is highlighted independently — parsing a fragment is an approximation,
+ * just like parsing a line out of context already is here.
  */
-export function highlightLineHtml(parser: Parser | null, line: string): string {
-  if (!parser || !line) return escapeHtml(line);
-  try {
-    const tree = parser.parse(line);
-    let html = "";
-    highlightCode(
-      line,
-      tree,
-      classHighlighter,
-      (text, classes) => {
-        html += classes
-          ? `<span class="${classes}">${escapeHtml(text)}</span>`
-          : escapeHtml(text);
-      },
-      () => {
-        html += "\n";
-      },
-    );
-    return html;
-  } catch {
-    return escapeHtml(line);
-  }
+export function highlightLineHtml(
+  parser: Parser | null,
+  line: string,
+  range?: CharRange | null,
+  kind: "add" | "remove" = "add",
+): string {
+  const highlight = (text: string) => {
+    if (!parser || !text) return escapeHtml(text);
+    try {
+      let html = "";
+      const tree = parser.parse(text);
+      highlightCode(
+        text,
+        tree,
+        classHighlighter,
+        (token, classes) => {
+          html += classes
+            ? `<span class="${classes}">${escapeHtml(token)}</span>`
+            : escapeHtml(token);
+        },
+        () => {
+          html += "\n";
+        },
+      );
+      return html;
+    } catch {
+      return escapeHtml(text);
+    }
+  };
+
+  if (!range || range.from >= range.to) return highlight(line);
+
+  const before = line.slice(0, range.from);
+  const changed = line.slice(range.from, range.to);
+  const after = line.slice(range.to);
+  const cls = kind === "add" ? "char-diff-add" : "char-diff-remove";
+  return `${highlight(before)}<span class="${cls}">${highlight(changed)}</span>${highlight(after)}`;
 }

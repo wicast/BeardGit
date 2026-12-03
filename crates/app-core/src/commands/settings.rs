@@ -201,6 +201,25 @@ pub fn set_diff_line_wrapping(enabled: bool, state: State<'_, AppState>) -> Resu
         .map_err(|e| IpcError::from(e.to_string()))
 }
 
+/// Return whether diff views highlight the exact changed characters in
+/// a line (instead of only the whole line). Default `true`.
+#[tauri::command]
+pub fn get_diff_char_level(state: State<'_, AppState>) -> Result<bool, IpcError> {
+    let config = state.config.lock().map_err(|e| e.to_string())?;
+    Ok(config.diff_char_level)
+}
+
+/// Persist the `diff_char_level` preference. Every diff view reads the
+/// matching FE store, so the change applies to open views immediately.
+#[tauri::command]
+pub fn set_diff_char_level(enabled: bool, state: State<'_, AppState>) -> Result<(), IpcError> {
+    let mut config = state.config.lock().map_err(|e| e.to_string())?;
+    config.diff_char_level = enabled;
+    config
+        .save(&state.config_path)
+        .map_err(|e| IpcError::from(e.to_string()))
+}
+
 // ─── Sidebar nav layout (Phase 11) ───────────────────────────────────
 
 /// Serialisable view of the user's customised Navigation sidebar layout.

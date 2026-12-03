@@ -1179,6 +1179,8 @@
   "settings_general_diff_show_whitespace_hint": "Renderiza los espacios como · y los tabuladores como → para que los cambios de solo espacios sean visibles.",
   "settings_general_diff_line_wrapping_label": "Ajustar líneas largas en los diffs",
   "settings_general_diff_line_wrapping_hint": "Envuelve las líneas largas para que se vea todo el contenido. Si está desactivado, los diffs muestran una barra de scroll horizontal. Independiente del ajuste de líneas del editor.",
+  "settings_general_diff_char_level_label": "Resaltar los caracteres exactos en los diffs",
+  "settings_general_diff_char_level_hint": "Resalta los caracteres modificados dentro de cada línea en lugar de marcar la línea completa, para que veas la posición exacta del cambio.",
   "settings_git_section_title": "Configuración de Git",
   "settings_git_section_description": "Editor inline para la configuración local y global de Git.",
   "settings_signing_title": "Firma de commits",

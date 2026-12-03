@@ -22,6 +22,10 @@ fn default_diff_line_wrapping() -> bool {
     true
 }
 
+fn default_diff_char_level() -> bool {
+    true
+}
+
 /// Default file-log verbosity. See [`crate::logging::LOG_LEVELS`] for the
 /// accepted values.
 fn default_log_level() -> String {
@@ -454,6 +458,14 @@ pub struct AppConfig {
     #[serde(default = "default_diff_line_wrapping")]
     pub diff_line_wrapping: bool,
 
+    /// When true, diff views highlight the exact changed characters
+    /// inside a changed line (not just the whole line). Applies to both
+    /// the CodeMirror side-by-side view and the staging panel in Changes.
+    /// Default `true` — the precise position is what most users look for
+    /// in a diff; turning it off keeps the calmer whole-line rendering.
+    #[serde(default = "default_diff_char_level")]
+    pub diff_char_level: bool,
+
     /// Persisted editor-panel preferences. New users get the
     /// `EditorPreferences::default()` set.
     #[serde(default = "default_editor_preferences")]
@@ -511,6 +523,7 @@ impl Default for AppConfig {
             diff_show_whitespace: false,
             changes_tree_view: false,
             diff_line_wrapping: default_diff_line_wrapping(),
+            diff_char_level: default_diff_char_level(),
             editor_preferences: EditorPreferences::default(),
             log_level: default_log_level(),
             provider_kind: None,
@@ -587,6 +600,18 @@ mod tests {
         assert_eq!(config.window_count, None);
         assert!(!config.window_maximized);
         assert_eq!(config.window_x, None);
+        assert!(config.diff_char_level);
+    }
+
+    #[test]
+    fn test_diff_char_level_defaults_on_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        // An existing install's settings file predates this field.
+        std::fs::write(&path, "{ \"theme\": \"beardgit-dark\" }").unwrap();
+
+        let loaded = AppConfig::load(&path).unwrap();
+        assert!(loaded.diff_char_level);
     }
 
     #[test]

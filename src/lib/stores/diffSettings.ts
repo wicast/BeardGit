@@ -18,6 +18,8 @@ import {
   setDiffShowWhitespace as apiSetShowWhitespace,
   getDiffLineWrapping as apiGetLineWrapping,
   setDiffLineWrapping as apiSetLineWrapping,
+  getDiffCharLevel as apiGetCharLevel,
+  setDiffCharLevel as apiSetCharLevel,
 } from "$lib/api/tauri";
 
 /** Reactive flag consumed by `DiffEditor`. Default off. */
@@ -32,6 +34,13 @@ export const diffShowWhitespace = writable<boolean>(false);
  * `line_wrapping` preference.
  */
 export const diffLineWrapping = writable<boolean>(true);
+
+/**
+ * Reactive flag consumed by every diff view. When ON, the exact changed
+ * characters inside a line are highlighted (character-level diff); when
+ * OFF only the whole line is marked. Default ON, mirroring the backend.
+ */
+export const diffCharLevel = writable<boolean>(true);
 
 /**
  * Hydrate the store from the persisted config. Called once at app
@@ -88,6 +97,32 @@ export async function updateDiffLineWrapping(value: boolean): Promise<void> {
     await apiSetLineWrapping(value);
   } catch (err) {
     diffLineWrapping.set(previous);
+    throw err;
+  }
+}
+
+/**
+ * Hydrate the character-level diff flag from the persisted config.
+ * Called once at app startup. Failures are non-fatal — the default
+ * (`true`) stays in place.
+ */
+export async function loadDiffCharLevel(): Promise<void> {
+  try {
+    const value = await apiGetCharLevel();
+    diffCharLevel.set(value);
+  } catch {
+    // IPC unavailable (tests, dev) — keep the default.
+  }
+}
+
+/** Persist a character-level diff value, reverting on IPC failure. */
+export async function updateDiffCharLevel(value: boolean): Promise<void> {
+  const previous = get(diffCharLevel);
+  diffCharLevel.set(value);
+  try {
+    await apiSetCharLevel(value);
+  } catch (err) {
+    diffCharLevel.set(previous);
     throw err;
   }
 }
