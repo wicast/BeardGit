@@ -16,6 +16,7 @@
   import { EditorView, highlightWhitespace, lineNumbers } from '@codemirror/view';
   import { EditorState, type Extension } from '@codemirror/state';
   import { createCodemirrorTheme, createCharDiffTheme } from './codemirror-theme';
+  import { editorSearch } from './search-support';
   import { getLanguageExtensionName, loadLanguageExtension } from './language-support';
   import type { ThemeEditorData } from '$lib/types';
   import { diffCommentsLayer, type DiffCommentsLayerProps } from './diff-comments-layer';
@@ -124,6 +125,7 @@
       : createCodemirrorTheme(isDark);
     const sharedExtensions: Extension[] = [
       theme,
+      editorSearch,
       lineNumbers(),
       EditorState.readOnly.of(true),
       EditorView.editable.of(false),

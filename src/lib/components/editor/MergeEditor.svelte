@@ -15,6 +15,7 @@
   import { EditorState, Compartment } from '@codemirror/state';
   import { history, undo } from '@codemirror/commands';
   import { createCodemirrorTheme } from './codemirror-theme';
+  import { editorSearch } from './search-support';
   import { getLanguageExtensionName, loadLanguageExtension } from './language-support';
   import {
     mergeHighlightExtension,
@@ -574,6 +575,7 @@
     const lineNumExt = showLineNumbers ? lineNumbers() : [];
     const theirsExts = [
       theme,
+      editorSearch,
       theirsLineNumComp.of(lineNumExt),
       EditorState.readOnly.of(true),
       EditorView.lineWrapping,
@@ -590,6 +592,7 @@
     // --- Result --- editable center panel with blue conflict placeholders
     const resultExts = [
       theme,
+      editorSearch,
       resultLineNumComp.of(lineNumExt),
       EditorView.lineWrapping,
       history(),
@@ -621,6 +624,7 @@
     // --- Ours (Current) --- readonly side panel
     const oursExts = [
       theme,
+      editorSearch,
       oursLineNumComp.of(lineNumExt),
       EditorState.readOnly.of(true),
       EditorView.lineWrapping,

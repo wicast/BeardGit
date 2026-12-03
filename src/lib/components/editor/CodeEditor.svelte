@@ -10,6 +10,7 @@
   import { EditorState, type Extension } from '@codemirror/state';
   import { onMount, onDestroy, untrack } from 'svelte';
   import { createCodemirrorTheme } from './codemirror-theme';
+  import { editorSearch } from './search-support';
   import { getLanguageExtensionName, loadLanguageExtension } from './language-support';
   import type { ThemeEditorData } from '$lib/types';
 
@@ -73,6 +74,7 @@
   function buildExtensions(langExt: Extension | null): Extension[] {
     const exts: Extension[] = [
       createCodemirrorTheme(isDark),
+      editorSearch,
       lineNumbers(),
       EditorView.updateListener.of((update: ViewUpdate) => {
         if (update.docChanged && onChange) {

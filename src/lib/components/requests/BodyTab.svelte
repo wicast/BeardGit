@@ -47,6 +47,7 @@
   import { activeProject } from "$lib/stores/projects";
   import { activeTheme } from "$lib/stores/theme";
   import { createCodemirrorTheme } from "$lib/components/editor/codemirror-theme";
+  import { editorSearch } from "$lib/components/editor/search-support";
   import { loadLanguageExtension } from "$lib/components/editor/language-support";
   import { varCompletion } from "./varCompletion";
   import { get } from "svelte/store";
@@ -100,6 +101,7 @@
         doc: initial,
         extensions: [
           themeCompartment.of(buildThemeExt()),
+          editorSearch,
           // Render tooltips against document.body with position: fixed
           // so the autocomplete popover escapes the panel's
           // `overflow: hidden` ancestors and isn't clipped behind the

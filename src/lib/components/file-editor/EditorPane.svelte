@@ -21,7 +21,7 @@
   import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
   import { bracketMatching, foldGutter, indentOnInput } from "@codemirror/language";
   import { lintGutter } from "@codemirror/lint";
-  import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
+  import { highlightSelectionMatches } from "@codemirror/search";
   import { EditorState, type Extension } from "@codemirror/state";
   import {
     crosshairCursor,
@@ -82,7 +82,6 @@
       keymap.of([
         ...defaultKeymap,
         ...historyKeymap,
-        ...searchKeymap,
         ...completionKeymap,
         ...closeBracketsKeymap,
         indentWithTab,

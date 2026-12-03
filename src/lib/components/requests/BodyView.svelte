@@ -34,6 +34,7 @@
   import { lastResponse } from "./stores";
   import { activeTheme } from "$lib/stores/theme";
   import { createCodemirrorTheme } from "$lib/components/editor/codemirror-theme";
+  import { editorSearch } from "$lib/components/editor/search-support";
   import { loadLanguageExtension } from "$lib/components/editor/language-support";
   import { get } from "svelte/store";
 
@@ -123,6 +124,7 @@
         doc: pretty,
         extensions: [
           themeCompartment.of(buildThemeExt()),
+          editorSearch,
           langCompartment.of(buildLangExt()),
           lineNumbers(),
           EditorView.lineWrapping,
