@@ -21,6 +21,12 @@ export interface Shortcut {
   action: () => void;
   /** If true, fires even when an input/editor is focused. */
   global?: boolean;
+  /**
+   * Optional context guard. A shortcut whose guard returns false is
+   * skipped entirely — the handler neither runs the action nor claims
+   * the key, so a focused editor keeps its own CodeMirror bindings.
+   */
+  when?: () => boolean;
 }
 
 export interface ShortcutKeys {
@@ -152,6 +158,10 @@ export function initShortcutListener(): () => void {
 
     for (const shortcut of list) {
       if (!matchesKeys(e, shortcut.keys)) continue;
+      // Context-bound bindings stand down before the key is claimed.
+      // Without this, a global Mod+F bound to the graph's search bar
+      // swallowed Cmd+F in every CodeMirror editor.
+      if (shortcut.when && !shortcut.when()) continue;
 
       // Bare-key shortcuts (no mod) only fire when no input is focused —
       // or a focused pane edge, which owns the same keys — unless marked as

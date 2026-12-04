@@ -37,17 +37,36 @@ describe("editorSearch", () => {
     parent.remove();
   });
 
+  it("opens on Meta-f too, independent of navigator.platform detection", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      state: EditorState.create({ doc: "hello world", extensions: [editorSearch] }),
+      parent,
+    });
+
+    view.focus();
+    view.contentDOM.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "f",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    expect(parent.querySelectorAll(".cm-panel.cm-search")).toHaveLength(1);
+    view.destroy();
+    parent.remove();
+  });
+
   it("works in read-only views such as the diff panes", () => {
     const parent = document.createElement("div");
     document.body.appendChild(parent);
     const view = new EditorView({
       state: EditorState.create({
         doc: "hello world",
-        extensions: [
-          editorSearch,
-          EditorState.readOnly.of(true),
-          EditorView.editable.of(false),
-        ],
+        extensions: [editorSearch, EditorState.readOnly.of(true), EditorView.editable.of(false)],
       }),
       parent,
     });

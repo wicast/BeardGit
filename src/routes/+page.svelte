@@ -573,6 +573,10 @@
         keys: { mod: true, key: "f" },
         label: "Search commits",
         category: "Graph",
+        // This binding runs in the capture phase and claims the key, so it
+        // must only exist in Graph — otherwise Cmd+F is swallowed before
+        // CodeMirror's own search panel can open in the editor / diff views.
+        when: () => activeView === "graph",
         action: () => {
           document.querySelector<HTMLInputElement>('.search-bar input')?.focus();
         },

@@ -15,7 +15,40 @@
  */
 
 import type { Extension } from "@codemirror/state";
-import { search, searchKeymap } from "@codemirror/search";
+import {
+  gotoLine,
+  openSearchPanel,
+  search,
+  searchKeymap,
+  findNext,
+  findPrevious,
+  selectNextOccurrence,
+  selectSelectionMatches,
+} from "@codemirror/search";
 import { keymap } from "@codemirror/view";
 
-export const editorSearch: Extension = [search(), keymap.of(searchKeymap)];
+/**
+ * `@codemirror/view` resolves `Mod` from `navigator.platform` when its
+ * module loads. A webview that reports an unexpected platform silently
+ * turns every `Mod-…` binding into `Ctrl-…`, so ⌘F would hit nothing.
+ * Bind both modifiers explicitly in addition to `searchKeymap`, which
+ * keeps F3/Escape and the rest, and makes find work either way.
+ */
+const platformSafeBindings = [
+  ...searchKeymap,
+  ...(["Meta", "Ctrl"] as const).flatMap((mod) => [
+    { key: `${mod}-f`, run: openSearchPanel, scope: "editor search-panel" },
+    {
+      key: `${mod}-g`,
+      run: findNext,
+      shift: findPrevious,
+      scope: "editor search-panel",
+      preventDefault: true,
+    },
+    { key: `${mod}-Shift-l`, run: selectSelectionMatches },
+    { key: `${mod}-Alt-g`, run: gotoLine },
+    { key: `${mod}-d`, run: selectNextOccurrence, preventDefault: true },
+  ]),
+];
+
+export const editorSearch: Extension = [search(), keymap.of(platformSafeBindings)];
