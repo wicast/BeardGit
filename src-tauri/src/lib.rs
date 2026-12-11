@@ -521,6 +521,10 @@ pub fn run() {
             app_core::commands::set_diff_line_wrapping,
             app_core::commands::get_diff_char_level,
             app_core::commands::set_diff_char_level,
+            app_core::commands::get_hide_checkpoint_refs,
+            app_core::commands::set_hide_checkpoint_refs,
+            app_core::commands::get_hidden_ref_patterns,
+            app_core::commands::set_hidden_ref_patterns,
             app_core::commands::get_editor_preferences,
             app_core::commands::set_editor_preferences,
             // Terminal

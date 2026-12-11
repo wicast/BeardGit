@@ -26,6 +26,23 @@ fn default_diff_char_level() -> bool {
     true
 }
 
+/// Orca writes a checkpoint ref per conversation turn under
+/// `refs/orca/checkpoints/`. Hidden by default — they are neither
+/// branches nor tags, but they otherwise pollute the graph and commit
+/// decorations.
+fn default_hide_checkpoint_refs() -> bool {
+    true
+}
+
+/// Default ref patterns to hide: any tool's checkpoint namespace, not
+/// just Orca's. `*` matches any characters, `?` matches one.
+fn default_hidden_ref_patterns() -> Vec<String> {
+    vec![
+        "refs/*/checkpoints/*".to_string(),
+        "refs/checkpoints/*".to_string(),
+    ]
+}
+
 /// Default file-log verbosity. See [`crate::logging::LOG_LEVELS`] for the
 /// accepted values.
 fn default_log_level() -> String {
@@ -466,6 +483,19 @@ pub struct AppConfig {
     #[serde(default = "default_diff_char_level")]
     pub diff_char_level: bool,
 
+    /// Hide Orca's per-turn checkpoint refs (`refs/orca/checkpoints/*`)
+    /// everywhere BeardGit enumerates refs — graph history, commit
+    /// decorations and ref snapshots. Default `true`; turn it off to
+    /// include checkpoints as ordinary refs.
+    #[serde(default = "default_hide_checkpoint_refs")]
+    pub hide_checkpoint_refs: bool,
+
+    /// Glob patterns for ref names to hide while the toggle is on.
+    /// `*` matches any run of characters, `?` matches one. Defaults cover
+    /// every tool that stores checkpoints under `refs/<tool>/checkpoints/`.
+    #[serde(default = "default_hidden_ref_patterns")]
+    pub hidden_ref_patterns: Vec<String>,
+
     /// Persisted editor-panel preferences. New users get the
     /// `EditorPreferences::default()` set.
     #[serde(default = "default_editor_preferences")]
@@ -524,6 +554,8 @@ impl Default for AppConfig {
             changes_tree_view: false,
             diff_line_wrapping: default_diff_line_wrapping(),
             diff_char_level: default_diff_char_level(),
+            hide_checkpoint_refs: default_hide_checkpoint_refs(),
+            hidden_ref_patterns: default_hidden_ref_patterns(),
             editor_preferences: EditorPreferences::default(),
             log_level: default_log_level(),
             provider_kind: None,
@@ -601,6 +633,19 @@ mod tests {
         assert!(!config.window_maximized);
         assert_eq!(config.window_x, None);
         assert!(config.diff_char_level);
+        assert!(config.hide_checkpoint_refs);
+        assert!(config.hidden_ref_patterns.iter().any(|p| p == "refs/*/checkpoints/*"));
+    }
+
+    #[test]
+    fn test_hide_checkpoint_refs_defaults_on_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, "{ \"theme\": \"beardgit-dark\" }").unwrap();
+
+        let loaded = AppConfig::load(&path).unwrap();
+        assert!(loaded.hide_checkpoint_refs);
+        assert!(loaded.hidden_ref_patterns.iter().any(|p| p == "refs/*/checkpoints/*"));
     }
 
     #[test]

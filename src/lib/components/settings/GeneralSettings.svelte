@@ -74,12 +74,28 @@
       category: "general",
       anchor: "diff-char-level",
     },
+    {
+      id: "general.hide-checkpoint-refs",
+      label: "Hide tool checkpoint refs",
+      description:
+        "Hide tool-generated checkpoint refs from the graph and commit decorations. Enabled by default.",
+      category: "general",
+      anchor: "hide-checkpoint-refs",
+    },
+    {
+      id: "general.hidden-ref-patterns",
+      label: "Hidden ref patterns",
+      description:
+        "Glob patterns for refs to hide, one per line. '*' matches any characters and '?' matches one.",
+      category: "general",
+      anchor: "hidden-ref-patterns",
+    },
   ];
 </script>
 
 <script lang="ts">
   import * as m from "$lib/paraglide/messages";
-  import { Card, FormRow, Switch } from "$lib/components/ui";
+  import { Card, Field, FormRow, Switch } from "$lib/components/ui";
   import LookAndFeelSection from "./LookAndFeelSection.svelte";
   import {
     diffShowWhitespace,
@@ -88,6 +104,10 @@
     updateDiffLineWrapping,
     diffCharLevel,
     updateDiffCharLevel,
+    hideCheckpointRefs,
+    updateHideCheckpointRefs,
+    hiddenRefPatterns,
+    updateHiddenRefPatterns,
   } from "$lib/stores/diffSettings";
 
   async function handleToggleDiffWhitespace(event: Event) {
@@ -116,6 +136,28 @@
       await updateDiffCharLevel(input.checked);
     } catch {
       input.checked = !input.checked;
+    }
+  }
+
+  async function handleToggleHideCheckpointRefs(event: Event) {
+    const input = event.target as HTMLInputElement;
+    try {
+      await updateHideCheckpointRefs(input.checked);
+    } catch {
+      input.checked = !input.checked;
+    }
+  }
+
+  async function handleHiddenRefPatterns(event: Event) {
+    const area = event.currentTarget as HTMLTextAreaElement;
+    const patterns = area.value
+      .split("\n")
+      .map((p) => p.trim())
+      .filter((p) => p.length > 0);
+    try {
+      await updateHiddenRefPatterns(patterns);
+    } catch {
+      area.value = $hiddenRefPatterns.join("\n");
     }
   }
 </script>
@@ -177,6 +219,44 @@
   </div>
 </Card>
 
+<Card
+  title={m.settings_general_refs_section_title()}
+  description={m.settings_general_refs_section_description()}
+>
+  <div class="diff-settings-body">
+    <div data-setting-anchor="hide-checkpoint-refs">
+      <FormRow
+        label={m.settings_general_hide_checkpoint_refs_label()}
+        for="hide-checkpoint-refs-toggle"
+        helperText={m.settings_general_hide_checkpoint_refs_hint()}
+      >
+        <Switch
+          id="hide-checkpoint-refs-toggle"
+          testid="hide-checkpoint-refs-toggle"
+          checked={$hideCheckpointRefs}
+          onchange={handleToggleHideCheckpointRefs}
+        />
+      </FormRow>
+    </div>
+    <div data-setting-anchor="hidden-ref-patterns">
+      <Field
+        label={m.settings_general_hidden_ref_patterns_label()}
+        for="hidden-ref-patterns-input"
+        description={m.settings_general_hidden_ref_patterns_hint()}
+      >
+        <textarea
+          id="hidden-ref-patterns-input"
+          data-testid="hidden-ref-patterns-input"
+          rows="3"
+          spellcheck="false"
+          value={$hiddenRefPatterns.join("\n")}
+          onchange={handleHiddenRefPatterns}
+        ></textarea>
+      </Field>
+    </div>
+  </div>
+</Card>
+
 <style>
   /* The parent <Card> owns the single visible "Diff display" heading;
      this wrapper only keeps the vertical rhythm of the removed inner
@@ -185,5 +265,19 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
+  }
+
+  #hidden-ref-patterns-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+    resize: vertical;
   }
 </style>

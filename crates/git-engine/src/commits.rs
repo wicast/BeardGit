@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use crate::{error::GitError, repository::Repository};
+use crate::{error::GitError, ref_filter::is_hidden_ref, repository::Repository};
 
 /// Serialisable snapshot of a single git commit.
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +74,9 @@ fn build_ref_map(repo: &git2::Repository) -> HashMap<String, Vec<String>> {
 
     if let Ok(references) = repo.references() {
         for reference in references.flatten() {
+            if is_hidden_ref(reference.name().unwrap_or("")) {
+                continue;
+            }
             // Resolve symbolic refs to their target
             let target_oid = if let Some(oid) = reference.target() {
                 oid
@@ -121,6 +124,12 @@ fn refs_for_oid(repo: &git2::Repository, target: git2::Oid) -> Vec<String> {
     let mut hits = Vec::new();
     if let Ok(references) = repo.references() {
         for reference in references.flatten() {
+            let name = reference
+                .name()
+                .unwrap_or_else(|| reference.shorthand().unwrap_or("unknown"));
+            if is_hidden_ref(name) {
+                continue;
+            }
             let oid = match reference.target() {
                 Some(oid) => oid,
                 None => match reference.resolve().ok().and_then(|r| r.target()) {
@@ -131,12 +140,7 @@ fn refs_for_oid(repo: &git2::Repository, target: git2::Oid) -> Vec<String> {
             if oid != target {
                 continue;
             }
-            hits.push(
-                reference
-                    .name()
-                    .unwrap_or_else(|| reference.shorthand().unwrap_or("unknown"))
-                    .to_owned(),
-            );
+            hits.push(name.to_owned());
         }
     }
 
@@ -249,6 +253,9 @@ impl Repository {
             // Push all heads, remotes, and tags as starting points.
             if let Ok(refs) = repo.references() {
                 for reference in refs.flatten() {
+                    if is_hidden_ref(reference.name().unwrap_or("")) {
+                        continue;
+                    }
                     if let Some(oid) = reference.target() {
                         // Only push commit-ish objects; ignore failures silently.
                         let _ = revwalk.push(oid);
@@ -456,6 +463,9 @@ impl Repository {
         let mut tip: Option<git2::Oid> = None;
         for reference in repo.references()? {
             let reference = reference?;
+            if is_hidden_ref(reference.name().unwrap_or("")) {
+                continue;
+            }
             if let Some(oid) = reference.target() {
                 match tip {
                     None => tip = Some(oid),
@@ -728,7 +738,57 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ref_filter::set_hide_checkpoint_refs;
     use crate::test_support::create_repo_with_n_commits;
+
+    #[test]
+    fn checkpoint_refs_are_hidden_by_default() {
+        let _guard = crate::ref_filter::TEST_LOCK.lock().unwrap();
+        let (_dir, path) = create_repo_with_n_commits(5);
+        let repo = Repository::open(&path).unwrap();
+        let inner = repo.inner();
+
+        // A commit reachable only through the checkpoint ref: it must
+        // disappear from the graph walk while refs are hidden.
+        let head_oid = inner.head().unwrap().target().unwrap();
+        let head_commit = inner.find_commit(head_oid).unwrap();
+        let tree = head_commit.tree().unwrap();
+        let sig = git2::Signature::now("Test User", "test@example.com").unwrap();
+        let checkpoint_oid = inner
+            .commit(None, &sig, &sig, "checkpoint", &tree, &[&head_commit])
+            .unwrap();
+        inner
+            .reference(
+                "refs/orca/checkpoints/session/turn-deadbeef",
+                checkpoint_oid,
+                false,
+                "checkpoint",
+            )
+            .unwrap();
+
+        set_hide_checkpoint_refs(true);
+        assert_eq!(repo.walk_commits(0, 100).unwrap().len(), 5);
+        let detail = repo.get_commit(&checkpoint_oid.to_string()).unwrap();
+        assert!(
+            !detail
+                .refs
+                .iter()
+                .any(|r| r.starts_with("refs/orca/checkpoints/")),
+            "checkpoint ref must not decorate the commit"
+        );
+
+        set_hide_checkpoint_refs(false);
+        assert_eq!(repo.walk_commits(0, 100).unwrap().len(), 6);
+        let detail = repo.get_commit(&checkpoint_oid.to_string()).unwrap();
+        assert!(
+            detail
+                .refs
+                .iter()
+                .any(|r| r.starts_with("refs/orca/checkpoints/")),
+            "checkpoint ref should decorate the commit when enabled"
+        );
+        set_hide_checkpoint_refs(true);
+    }
 
     #[test]
     fn test_walk_commits_returns_all() {

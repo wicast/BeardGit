@@ -845,6 +845,33 @@ export async function setDiffCharLevel(enabled: boolean): Promise<void> {
 }
 
 /**
+ * Return whether Orca checkpoint refs (`refs/orca/checkpoints/*`) are hidden
+ * from the graph and commit decorations. Default `true`. Persisted in
+ * `AppConfig::hide_checkpoint_refs`.
+ */
+export async function getHideCheckpointRefs(): Promise<boolean> {
+  return invoke<boolean>("get_hide_checkpoint_refs");
+}
+
+/** Persist the checkpoint-ref visibility preference. */
+export async function setHideCheckpointRefs(enabled: boolean): Promise<void> {
+  return invoke<void>("set_hide_checkpoint_refs", { enabled });
+}
+
+/**
+ * Glob patterns for hidden refs. `*` matches any run of characters, `?`
+ * matches one. Defaults cover the checkpoints namespace of every tool.
+ */
+export async function getHiddenRefPatterns(): Promise<string[]> {
+  return invoke<string[]>("get_hidden_ref_patterns");
+}
+
+/** Persist the ref-hiding patterns. */
+export async function setHiddenRefPatterns(patterns: string[]): Promise<void> {
+  return invoke<void>("set_hidden_ref_patterns", { patterns });
+}
+
+/**
  * Read the persisted editor preferences (Settings → Editor). The Rust
  * struct lives on `AppConfig::editor_preferences`. PR3 consumes the
  * returned shape to gate CodeMirror extensions in the in-app editor.

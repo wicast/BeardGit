@@ -16,6 +16,8 @@
     loadDiffShowWhitespace,
     loadDiffLineWrapping,
     loadDiffCharLevel,
+    loadHideCheckpointRefs,
+    loadHiddenRefPatterns,
   } from "$lib/stores/diffSettings";
   import ToastContainer from "$lib/components/ui/ToastContainer.svelte";
   import BusyDialog from "$lib/components/ui/BusyDialog.svelte";
@@ -57,6 +59,8 @@
     void loadDiffShowWhitespace();
     void loadDiffLineWrapping();
     void loadDiffCharLevel();
+    void loadHideCheckpointRefs();
+    void loadHiddenRefPatterns();
     const cleanupShortcuts = initShortcutListener();
     return () => {
       stopMutations?.();

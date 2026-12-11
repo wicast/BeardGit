@@ -20,7 +20,12 @@ import {
   setDiffLineWrapping as apiSetLineWrapping,
   getDiffCharLevel as apiGetCharLevel,
   setDiffCharLevel as apiSetCharLevel,
+  getHideCheckpointRefs as apiGetHideCheckpointRefs,
+  setHideCheckpointRefs as apiSetHideCheckpointRefs,
+  getHiddenRefPatterns as apiGetHiddenRefPatterns,
+  setHiddenRefPatterns as apiSetHiddenRefPatterns,
 } from "$lib/api/tauri";
+import { reloadGraph } from "./graph";
 
 /** Reactive flag consumed by `DiffEditor`. Default off. */
 export const diffShowWhitespace = writable<boolean>(false);
@@ -41,6 +46,16 @@ export const diffLineWrapping = writable<boolean>(true);
  * OFF only the whole line is marked. Default ON, mirroring the backend.
  */
 export const diffCharLevel = writable<boolean>(true);
+
+/**
+ * Reactive flag for hiding Orca's per-turn checkpoint refs. Default ON —
+ * they are tool bookkeeping, not branches or tags, and otherwise show up
+ * as extra tips in the graph.
+ */
+export const hideCheckpointRefs = writable<boolean>(true);
+
+/** Glob patterns for hidden refs; mirrors AppConfig::hidden_ref_patterns. */
+export const hiddenRefPatterns = writable<string[]>(["refs/*/checkpoints/*", "refs/checkpoints/*"]);
 
 /**
  * Hydrate the store from the persisted config. Called once at app
@@ -123,6 +138,54 @@ export async function updateDiffCharLevel(value: boolean): Promise<void> {
     await apiSetCharLevel(value);
   } catch (err) {
     diffCharLevel.set(previous);
+    throw err;
+  }
+}
+
+/** Hydrate checkpoint-ref visibility from the persisted config. */
+export async function loadHideCheckpointRefs(): Promise<void> {
+  try {
+    const value = await apiGetHideCheckpointRefs();
+    hideCheckpointRefs.set(value);
+  } catch {
+    // IPC unavailable (tests, dev) — keep the default.
+  }
+}
+
+/** Persist checkpoint-ref visibility, reverting on IPC failure. */
+export async function updateHideCheckpointRefs(value: boolean): Promise<void> {
+  const previous = get(hideCheckpointRefs);
+  hideCheckpointRefs.set(value);
+  try {
+    await apiSetHideCheckpointRefs(value);
+    // The backend flips its global ref filter; re-fetch the viewport so
+    // the graph rebuilds instead of showing the pre-toggle layout.
+    await reloadGraph().catch(() => {});
+  } catch (err) {
+    hideCheckpointRefs.set(previous);
+    throw err;
+  }
+}
+
+/** Hydrate ref-hiding patterns from the persisted config. */
+export async function loadHiddenRefPatterns(): Promise<void> {
+  try {
+    const value = await apiGetHiddenRefPatterns();
+    hiddenRefPatterns.set(value);
+  } catch {
+    // IPC unavailable (tests, dev) — keep the defaults.
+  }
+}
+
+/** Persist ref-hiding patterns, reverting on IPC failure. */
+export async function updateHiddenRefPatterns(value: string[]): Promise<void> {
+  const previous = get(hiddenRefPatterns);
+  hiddenRefPatterns.set(value);
+  try {
+    await apiSetHiddenRefPatterns(value);
+    await reloadGraph().catch(() => {});
+  } catch (err) {
+    hiddenRefPatterns.set(previous);
     throw err;
   }
 }

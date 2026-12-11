@@ -19,7 +19,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
-use git_engine::{CommitWalkOptions, Repository};
+use git_engine::{CommitWalkOptions, Repository, ref_filter, ref_filter::is_hidden_ref};
 use graph_builder::{Dag, GraphCommit, GraphLayout};
 use storage::layout_cache::{
     LayoutCacheEntryRef, SCHEMA_VERSION, compute_cache_key, load_layout_cache,
@@ -32,7 +32,7 @@ use tracing::warn;
 /// Carried alongside the layout in [`crate::state::ProjectSlot`] so viewport
 /// commands can tell whether the cached layout matches the mode the frontend
 /// is asking for. `Default` is the classic full-graph view.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphLayoutOptions {
     /// Follow only the first parent of each commit: merges collapse onto the
     /// mainline and commits reachable solely through second parents are
@@ -57,6 +57,21 @@ pub struct GraphLayoutOptions {
     /// [`graph_builder::DEFAULT_MAX_LANES`] (so an explicit default shares
     /// the default cache slot).
     pub max_lanes: Option<u8>,
+    /// Whether Orca checkpoint refs are excluded from this layout. Part of
+    /// equality so flipping the setting forces the slot's cached layout to
+    /// rebuild instead of slicing a stale graph.
+    pub hide_checkpoint_refs: bool,
+}
+
+impl Default for GraphLayoutOptions {
+    fn default() -> Self {
+        Self {
+            first_parent: false,
+            branches: Vec::new(),
+            max_lanes: None,
+            hide_checkpoint_refs: ref_filter::hide_checkpoint_refs(),
+        }
+    }
 }
 
 /// Lowest lane ceiling the frontend may request.
@@ -84,6 +99,7 @@ impl GraphLayoutOptions {
             first_parent,
             branches,
             max_lanes: Self::normalize_max_lanes(max_lanes),
+            hide_checkpoint_refs: ref_filter::hide_checkpoint_refs(),
         }
     }
 
@@ -108,6 +124,9 @@ impl GraphLayoutOptions {
         }
         if let Some(lanes) = self.max_lanes {
             parts.push(format!("lanes={lanes}"));
+        }
+        if !self.hide_checkpoint_refs {
+            parts.push("checkpoints=1".to_string());
         }
         parts.join(";")
     }
@@ -178,7 +197,7 @@ fn cache_material(repo: &Repository) -> Result<CacheMaterial, String> {
     let refs = inner.references().map_err(|e| e.to_string())?;
     for r in refs.flatten() {
         let name = r.name().unwrap_or("").to_string();
-        if name.is_empty() {
+        if name.is_empty() || is_hidden_ref(&name) {
             continue;
         }
         let target_oid = if let Some(oid) = r.target() {
@@ -415,6 +434,9 @@ pub(crate) fn ref_snapshot(repo: &Repository) -> crate::state::RefSnapshot {
     if let Ok(refs) = repo.inner().references() {
         for r in refs.flatten() {
             if let (Some(name), Some(oid)) = (r.name(), r.target()) {
+                if is_hidden_ref(name) {
+                    continue;
+                }
                 map.insert(name.to_string(), oid.to_string());
             }
         }

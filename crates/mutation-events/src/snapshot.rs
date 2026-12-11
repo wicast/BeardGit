@@ -8,6 +8,7 @@ use std::path::Path;
 use thiserror::Error;
 
 use crate::MutationFlags;
+use git_engine::ref_filter::is_hidden_ref;
 
 /// Errors that may occur while capturing a snapshot.
 #[derive(Debug, Error)]
@@ -83,6 +84,9 @@ impl Snapshot {
         let mut refs = BTreeMap::new();
         for rref in repo.references()?.flatten() {
             if let (Some(name), Some(oid)) = (rref.name(), rref.target()) {
+                if is_hidden_ref(name) {
+                    continue;
+                }
                 refs.insert(name.to_string(), oid.to_string());
             }
         }

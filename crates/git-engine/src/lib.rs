@@ -39,6 +39,7 @@ pub mod interactive_rebase;
 pub mod operations;
 pub mod patch;
 pub mod reflog;
+pub mod ref_filter;
 pub mod remote;
 pub mod rename_branch;
 pub mod repository;

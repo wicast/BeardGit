@@ -220,6 +220,49 @@ pub fn set_diff_char_level(enabled: bool, state: State<'_, AppState>) -> Result<
         .map_err(|e| IpcError::from(e.to_string()))
 }
 
+/// Whether Orca checkpoint refs (`refs/orca/checkpoints/*`) are hidden
+/// from graph history and commit decorations. Default `true`.
+#[tauri::command]
+pub fn get_hide_checkpoint_refs(state: State<'_, AppState>) -> Result<bool, IpcError> {
+    let config = state.config.lock().map_err(|e| e.to_string())?;
+    Ok(config.hide_checkpoint_refs)
+}
+
+/// Persist the checkpoint-ref visibility preference and mirror it into
+/// the git engine so every live ref enumeration picks it up immediately.
+#[tauri::command]
+pub fn set_hide_checkpoint_refs(enabled: bool, state: State<'_, AppState>) -> Result<(), IpcError> {
+    git_engine::ref_filter::set_hide_checkpoint_refs(enabled);
+    let mut config = state.config.lock().map_err(|e| e.to_string())?;
+    config.hide_checkpoint_refs = enabled;
+    config
+        .save(&state.config_path)
+        .map_err(|e| IpcError::from(e.to_string()))
+}
+
+/// Glob patterns used to hide tool-generated refs. `*` matches any run of
+/// characters, `?` matches one. Empty list means nothing is hidden.
+#[tauri::command]
+pub fn get_hidden_ref_patterns(state: State<'_, AppState>) -> Result<Vec<String>, IpcError> {
+    let config = state.config.lock().map_err(|e| e.to_string())?;
+    Ok(config.hidden_ref_patterns.clone())
+}
+
+/// Persist new ref-hiding patterns and mirror them into the git engine so
+/// the next graph rebuild applies them immediately.
+#[tauri::command]
+pub fn set_hidden_ref_patterns(
+    patterns: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<(), IpcError> {
+    git_engine::ref_filter::set_hidden_ref_patterns(patterns.clone());
+    let mut config = state.config.lock().map_err(|e| e.to_string())?;
+    config.hidden_ref_patterns = patterns;
+    config
+        .save(&state.config_path)
+        .map_err(|e| IpcError::from(e.to_string()))
+}
+
 // ─── Sidebar nav layout (Phase 11) ───────────────────────────────────
 
 /// Serialisable view of the user's customised Navigation sidebar layout.

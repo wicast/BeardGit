@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 use ai_provider::AvailableAiProvider;
 use auth::CredentialStore;
-use git_engine::Repository;
+use git_engine::{Repository, ref_filter};
 use graph_builder::GraphLayout;
 use provider::{ProviderKind, ProviderUser};
 use requests_store::RequestsDatabase;
@@ -205,6 +205,10 @@ impl AppState {
         let requests_db =
             RequestsDatabase::open(&requests_db_path).expect("Failed to open requests database");
         let config = AppConfig::load(&config_path).unwrap_or_default();
+        // Mirror the persisted ref-visibility setting into the engine before
+        // any repo is opened — every ref enumeration reads this atomic.
+        ref_filter::set_hide_checkpoint_refs(config.hide_checkpoint_refs);
+        ref_filter::set_hidden_ref_patterns(config.hidden_ref_patterns.clone());
         let credential_store =
             CredentialStore::new(&config_dir).expect("Failed to initialize credential store");
 
