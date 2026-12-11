@@ -86,7 +86,7 @@
       id: "general.hidden-ref-patterns",
       label: "Hidden ref patterns",
       description:
-        "Glob patterns for refs to hide, one per line. '*' matches any characters and '?' matches one.",
+        "Glob patterns for refs to hide, one per line. '*' stays within a path segment, '**' crosses '/'. Branches, remotes and tags are always kept.",
       category: "general",
       anchor: "hidden-ref-patterns",
     },

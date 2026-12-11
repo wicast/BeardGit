@@ -55,7 +55,10 @@ export const diffCharLevel = writable<boolean>(true);
 export const hideCheckpointRefs = writable<boolean>(true);
 
 /** Glob patterns for hidden refs; mirrors AppConfig::hidden_ref_patterns. */
-export const hiddenRefPatterns = writable<string[]>(["refs/*/checkpoints/*", "refs/checkpoints/*"]);
+export const hiddenRefPatterns = writable<string[]>([
+  "refs/*/checkpoints/**",
+  "refs/checkpoints/**",
+]);
 
 /**
  * Hydrate the store from the persisted config. Called once at app

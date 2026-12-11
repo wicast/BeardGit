@@ -1186,7 +1186,7 @@
   "settings_general_hide_checkpoint_refs_label": "Ocultar refs de checkpoint de herramientas",
   "settings_general_hide_checkpoint_refs_hint": "Oculta los refs de checkpoint generados por herramientas del grafo y de las decoraciones de commits. No son ni ramas ni etiquetas. Activado por defecto.",
   "settings_general_hidden_ref_patterns_label": "Patrones de refs ocultos",
-  "settings_general_hidden_ref_patterns_hint": "Patrones glob de refs a ocultar, uno por línea. '*' coincide con cualquier carácter y '?' con uno. Por defecto cubre refs/<tool>/checkpoints/* de cualquier herramienta.",
+  "settings_general_hidden_ref_patterns_hint": "Patrones glob de refs a ocultar, uno por línea. '*' no cruza '/', '**' sí lo cruza y '?' coincide con un carácter. Ramas, remotos, etiquetas y stash siempre se conservan.",
   "settings_git_section_title": "Configuración de Git",
   "settings_git_section_description": "Editor inline para la configuración local y global de Git.",
   "settings_signing_title": "Firma de commits",

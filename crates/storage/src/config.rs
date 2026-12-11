@@ -38,8 +38,8 @@ fn default_hide_checkpoint_refs() -> bool {
 /// just Orca's. `*` matches any characters, `?` matches one.
 fn default_hidden_ref_patterns() -> Vec<String> {
     vec![
-        "refs/*/checkpoints/*".to_string(),
-        "refs/checkpoints/*".to_string(),
+        "refs/*/checkpoints/**".to_string(),
+        "refs/checkpoints/**".to_string(),
     ]
 }
 
@@ -577,6 +577,18 @@ impl AppConfig {
         let content = std::fs::read_to_string(path)?;
         let mut config: Self = serde_json::from_str(&content)?;
 
+        // `*` used to match across `/`; it now stays inside one segment.
+        // Upgrade the built-in checkpoint patterns so existing installs
+        // keep hiding nested refs. User-defined patterns are left alone —
+        // they can choose `**` themselves.
+        for pattern in &mut config.hidden_ref_patterns {
+            if pattern == "refs/*/checkpoints/*" {
+                *pattern = "refs/*/checkpoints/**".to_string();
+            } else if pattern == "refs/checkpoints/*" {
+                *pattern = "refs/checkpoints/**".to_string();
+            }
+        }
+
         // Migrate legacy formats into providers vec (only if vec is empty)
         if config.providers.is_empty() {
             // Plan 5 format: provider_kind + provider_instance_url
@@ -634,7 +646,7 @@ mod tests {
         assert_eq!(config.window_x, None);
         assert!(config.diff_char_level);
         assert!(config.hide_checkpoint_refs);
-        assert!(config.hidden_ref_patterns.iter().any(|p| p == "refs/*/checkpoints/*"));
+        assert!(config.hidden_ref_patterns.iter().any(|p| p == "refs/*/checkpoints/**"));
     }
 
     #[test]
@@ -645,7 +657,28 @@ mod tests {
 
         let loaded = AppConfig::load(&path).unwrap();
         assert!(loaded.hide_checkpoint_refs);
-        assert!(loaded.hidden_ref_patterns.iter().any(|p| p == "refs/*/checkpoints/*"));
+        assert!(loaded.hidden_ref_patterns.iter().any(|p| p == "refs/*/checkpoints/**"));
+    }
+
+    #[test]
+    fn test_legacy_checkpoint_patterns_are_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(
+            &path,
+            r#"{ "hidden_ref_patterns": ["refs/*/checkpoints/*", "refs/checkpoints/*", "refs/custom/*"] }"#,
+        )
+        .unwrap();
+
+        let loaded = AppConfig::load(&path).unwrap();
+        assert_eq!(
+            loaded.hidden_ref_patterns,
+            vec![
+                "refs/*/checkpoints/**",
+                "refs/checkpoints/**",
+                "refs/custom/*",
+            ]
+        );
     }
 
     #[test]

@@ -1186,7 +1186,7 @@
   "settings_general_hide_checkpoint_refs_label": "Hide tool checkpoint refs",
   "settings_general_hide_checkpoint_refs_hint": "Hide tool-generated checkpoint refs from the graph and commit decorations. They are neither branches nor tags. Enabled by default.",
   "settings_general_hidden_ref_patterns_label": "Hidden ref patterns",
-  "settings_general_hidden_ref_patterns_hint": "Glob patterns for refs to hide, one per line. '*' matches any characters and '?' matches one. Defaults cover refs/<tool>/checkpoints/* for every tool.",
+  "settings_general_hidden_ref_patterns_hint": "Glob patterns for refs to hide, one per line. '*' stays within one path segment, '**' crosses '/', '?' matches one character. Branches, remotes, tags and stash are always kept.",
   "settings_git_section_title": "Git configuration",
   "settings_git_section_description": "Inline editor for local + global Git config.",
   "settings_signing_title": "Commit signing",

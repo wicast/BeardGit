@@ -16,12 +16,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static HIDE_REF_PATTERNS: AtomicBool = AtomicBool::new(true);
 static PATTERNS: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
 
-/// Prefix pattern matching every tool that stores checkpoints under
+/// Prefix patterns matching every tool that stores checkpoints under
 /// `refs/<tool>/checkpoints/...`, plus the un-namespaced variant.
+/// `*` does not cross `/`, so the trailing segment uses `**`.
 pub fn default_patterns() -> Vec<String> {
     vec![
-        "refs/*/checkpoints/*".to_string(),
-        "refs/checkpoints/*".to_string(),
+        "refs/*/checkpoints/**".to_string(),
+        "refs/checkpoints/**".to_string(),
     ]
 }
 
@@ -59,41 +60,101 @@ pub fn hidden_ref_patterns() -> Vec<String> {
         .clone()
 }
 
-/// Glob matcher: `*` matches any run of characters (including `/`), `?`
-/// matches one character, everything else is literal. Deliberately small —
-/// ref names are short and this runs per ref on every graph walk.
-fn matches_pattern(pattern: &str, name: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let s: Vec<char> = name.chars().collect();
-    let mut dp = vec![false; s.len() + 1];
-    dp[0] = true;
-    for &c in &p {
-        let mut next = vec![false; s.len() + 1];
-        if c == '*' {
-            next[0] = dp[0];
-            for j in 1..=s.len() {
-                next[j] = dp[j] || next[j - 1];
+/// Real refs that must never be hidden, no matter what patterns the user
+/// enters. Losing the current branch, its upstream or tags from the graph is
+/// never what "hide tool checkpoints" means.
+fn is_real_ref(name: &str) -> bool {
+    name == "HEAD"
+        || name.starts_with("refs/heads/")
+        || name.starts_with("refs/remotes/")
+        || name.starts_with("refs/tags/")
+        || name == "refs/stash"
+        || name.starts_with("refs/notes/")
+}
+
+#[derive(Clone, Copy)]
+enum Token {
+    Char(char),
+    Any,       // `?` — one character, not `/`
+    Star,      // `*` — zero or more characters, not `/`
+    DeepStar,  // `**` — zero or more characters, including `/`
+}
+
+fn tokenize(pattern: &str) -> Vec<Token> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' if i + 1 < chars.len() && chars[i + 1] == '*' => {
+                tokens.push(Token::DeepStar);
+                // Collapse `***` into one recursive wildcard.
+                while i < chars.len() && chars[i] == '*' {
+                    i += 1;
+                }
             }
-        } else {
-            for j in 1..=s.len() {
-                if c == '?' || c == s[j - 1] {
-                    next[j] = dp[j - 1];
+            '*' => {
+                tokens.push(Token::Star);
+                i += 1;
+            }
+            '?' => {
+                tokens.push(Token::Any);
+                i += 1;
+            }
+            c => {
+                tokens.push(Token::Char(c));
+                i += 1;
+            }
+        }
+    }
+    tokens
+}
+
+/// Glob matcher with conventional path semantics: `*` and `?` never cross
+/// `/`, `**` does. Ref names are short and this runs once per ref on each
+/// graph walk, so a small DP is plenty — no extra dependency needed.
+fn matches_pattern(pattern: &str, name: &str) -> bool {
+    let tokens = tokenize(pattern);
+    let s: Vec<char> = name.chars().collect();
+    let mut dp = vec![vec![false; s.len() + 1]; tokens.len() + 1];
+    dp[0][0] = true;
+
+    for (i, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Star | Token::DeepStar => {
+                dp[i + 1][0] = dp[i][0];
+                for j in 1..=s.len() {
+                    let can_consume = matches!(token, Token::DeepStar) || s[j - 1] != '/';
+                    dp[i + 1][j] = dp[i][j] || (can_consume && dp[i + 1][j - 1]);
+                }
+            }
+            Token::Any | Token::Char(_) => {
+                for j in 1..=s.len() {
+                    let ok = match token {
+                        Token::Any => s[j - 1] != '/',
+                        Token::Char(c) => s[j - 1] == *c,
+                        _ => unreachable!(),
+                    };
+                    if ok {
+                        dp[i + 1][j] = dp[i][j - 1];
+                    }
                 }
             }
         }
-        dp = next;
     }
-    dp[s.len()]
+    dp[tokens.len()][s.len()]
 }
 
 /// Whether a fully-qualified ref name should be skipped by enumeration.
 pub fn is_hidden_ref(name: &str) -> bool {
-    hide_checkpoint_refs()
-        && patterns()
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|p| matches_pattern(p, name))
+    if !hide_checkpoint_refs() || is_real_ref(name) {
+        return false;
+    }
+    patterns()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|p| matches_pattern(p, name))
 }
 
 /// Serialises tests that flip the process-wide state.
@@ -121,15 +182,32 @@ mod tests {
     }
 
     #[test]
-    fn custom_star_and_question_patterns() {
+    fn real_refs_are_never_hidden_even_by_a_broad_pattern() {
         let _guard = TEST_LOCK.lock().unwrap();
         set_hide_checkpoint_refs(true);
-        set_hidden_ref_patterns(vec!["refs/heads/tmp-*".into(), "refs/??/x".into()]);
+        // The pattern the user typed in the screenshot. `*` no longer
+        // crosses `/`, and real refs are protected regardless.
+        set_hidden_ref_patterns(vec!["refs/*".into(), "refs/**".into()]);
 
-        assert!(is_hidden_ref("refs/heads/tmp-experiment"));
-        assert!(is_hidden_ref("refs/ab/x"));
+        assert!(!is_hidden_ref("HEAD"));
         assert!(!is_hidden_ref("refs/heads/main"));
-        assert!(!is_hidden_ref("refs/abc/x"));
+        assert!(!is_hidden_ref("refs/remotes/origin/main"));
+        assert!(!is_hidden_ref("refs/tags/v1.0"));
+        assert!(!is_hidden_ref("refs/stash"));
+        assert!(is_hidden_ref("refs/orca/checkpoints/s/turn-1"));
+        set_hidden_ref_patterns(default_patterns());
+    }
+
+    #[test]
+    fn star_stays_in_segment_and_deep_star_crosses() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        set_hide_checkpoint_refs(true);
+        set_hidden_ref_patterns(vec!["refs/tmp-*".into(), "refs/deep/**".into()]);
+
+        assert!(is_hidden_ref("refs/tmp-foo"));
+        assert!(!is_hidden_ref("refs/tmp-foo/bar"));
+        assert!(is_hidden_ref("refs/deep/a/b/c"));
+        assert!(!is_hidden_ref("refs/other/a/b/c"));
         set_hidden_ref_patterns(default_patterns());
     }
 
