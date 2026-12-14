@@ -12,10 +12,11 @@
 </script>
 
 <script lang="ts">
-  import { MergeView } from '@codemirror/merge';
+  import type { MergeView } from '@codemirror/merge';
   import { EditorView, highlightWhitespace, lineNumbers } from '@codemirror/view';
   import { EditorState, type Extension } from '@codemirror/state';
   import { createCodemirrorTheme, createCharDiffTheme } from './codemirror-theme';
+  import { createMergeView } from './diff-config';
   import { editorSearch } from './search-support';
   import { getLanguageExtensionName, loadLanguageExtension } from './language-support';
   import type { ThemeEditorData } from '$lib/types';
@@ -150,7 +151,7 @@
     const bExtensions: Extension[] = [...sharedExtensions];
     if (commentsLayer) bExtensions.push(diffCommentsLayer(commentsLayer));
 
-    mergeView = new MergeView({
+    mergeView = createMergeView({
       a: { doc: oldContent, extensions: sharedExtensions },
       b: { doc: newContent, extensions: bExtensions },
       parent: containerEl,
