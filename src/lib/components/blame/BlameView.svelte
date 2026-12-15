@@ -68,11 +68,9 @@
     }
   }
 
-  function handleHistoryCommitClick(oid: string) {
-    if ($blamePath) {
-      blameActiveTab.set('blame');
-      loadBlame($blamePath, oid);
-    }
+  function handleHistoryCommitClick(oid: string, path: string) {
+    blameActiveTab.set('blame');
+    loadBlame(path, oid);
   }
 
   function setTab(tab: 'blame' | 'history') {

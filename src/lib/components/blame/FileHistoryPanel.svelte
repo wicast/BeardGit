@@ -13,7 +13,8 @@
   interface Props {
     entries: FileHistoryEntry[];
     loading: boolean;
-    onCommitClick?: (oid: string) => void;
+    /** `path` is the file's path at that commit, which differs after renames. */
+    onCommitClick?: (oid: string, path: string) => void;
   }
 
   let { entries, loading, onCommitClick }: Props = $props();
@@ -39,7 +40,7 @@
       {#each entries as entry}
         <button
           class="history-row"
-          onclick={() => onCommitClick?.(entry.oid)}
+          onclick={() => onCommitClick?.(entry.oid, entry.path)}
         >
           <div class="row-top">
             <span class="oid">{shortOid(entry.oid)}</span>

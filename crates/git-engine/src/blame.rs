@@ -49,6 +49,9 @@ pub struct FileHistoryEntry {
     pub deletions: usize,
     /// Previous path if the file was renamed in this commit.
     pub old_path: Option<String>,
+    /// Path of the file at this commit. Differs from the current path for
+    /// entries older than a rename.
+    pub path: String,
 }
 
 impl Repository {
@@ -78,6 +81,11 @@ impl Repository {
     /// Uses `git log --follow` to follow file renames. Returns up to `limit`
     /// entries (default 100), each with diff stats (additions/deletions) and
     /// optional rename information.
+    ///
+    /// `--follow` also follows *copies* when the new file is similar to an
+    /// existing one, which is common for Unity scene/prefab YAML. Those entries
+    /// belong to a different file, so each rename is verified (the old path must
+    /// be gone in that commit) and history is truncated at the first copy.
     pub fn file_history(
         &self,
         path: &str,
@@ -89,6 +97,8 @@ impl Repository {
         // the `%ai` form ("2025-04-01 12:00:00 +0000"), which crashes the
         // history panel's relative-time formatting on macOS.
         let result = self.git_cmd(&[
+            "-c",
+            "core.quotePath=false",
             "log",
             "--follow",
             &max_count_arg,
@@ -102,7 +112,33 @@ impl Repository {
             return Err(GitError::RepoNotFound(result.stderr));
         }
 
-        Ok(parse_file_history(&result.stdout))
+        let mut entries = parse_file_history(&result.stdout, path);
+
+        // Entries are newest-first: the first rename whose old path still
+        // exists at that commit is a copy, not a rename. Keep the copy commit
+        // (it added this file) but drop the older, unrelated history.
+        let mut keep = entries.len();
+        for (i, entry) in entries.iter_mut().enumerate() {
+            let Some(old_path) = entry.old_path.clone() else {
+                continue;
+            };
+            if self.path_exists_at(&entry.oid, &old_path) {
+                entry.old_path = None;
+                keep = i + 1;
+                break;
+            }
+        }
+        entries.truncate(keep);
+
+        Ok(entries)
+    }
+
+    /// Whether `path` exists in the tree of commit `oid`.
+    fn path_exists_at(&self, oid: &str, path: &str) -> bool {
+        let spec = format!("{oid}:{path}");
+        self.git_cmd(&["cat-file", "-e", &spec])
+            .map(|r| r.success)
+            .unwrap_or(false)
     }
 }
 
@@ -205,9 +241,13 @@ fn parse_blame_porcelain(output: &str) -> Vec<BlameLine> {
 /// Each commit appears as a `%H|%s|%an|%aI` line followed by a blank line and
 /// a numstat line (`additions\tdeletions\tpath`). Renames appear as
 /// `old => new` in the path column.
-fn parse_file_history(output: &str) -> Vec<FileHistoryEntry> {
+///
+/// `path` is the file's current path; walking the newest-first output backwards
+/// through renames gives each entry the path the file had at that commit.
+fn parse_file_history(output: &str, path: &str) -> Vec<FileHistoryEntry> {
     let mut entries = Vec::new();
     let mut current: Option<FileHistoryEntry> = None;
+    let mut path_at_commit = path.to_string();
 
     for line in output.lines() {
         if line.is_empty() {
@@ -232,6 +272,7 @@ fn parse_file_history(output: &str) -> Vec<FileHistoryEntry> {
                 additions: 0,
                 deletions: 0,
                 old_path: None,
+                path: path_at_commit.clone(),
             });
         } else if let Some(ref mut entry) = current {
             // Try to parse as numstat line: "5\t3\tpath" or "5\t3\told => new".
@@ -239,10 +280,10 @@ fn parse_file_history(output: &str) -> Vec<FileHistoryEntry> {
             if stat_parts.len() >= 3 {
                 entry.additions = stat_parts[0].parse().unwrap_or(0);
                 entry.deletions = stat_parts[1].parse().unwrap_or(0);
-                // Check for rename syntax.
-                if let Some(rename_pos) = stat_parts[2].find(" => ") {
-                    let old = &stat_parts[2][..rename_pos];
-                    entry.old_path = Some(old.to_string());
+                if let Some((new_path, old_path)) = split_rename_path(stat_parts[2]) {
+                    entry.path = new_path;
+                    entry.old_path = Some(old_path.clone());
+                    path_at_commit = old_path;
                 }
             }
         }
@@ -254,6 +295,30 @@ fn parse_file_history(output: &str) -> Vec<FileHistoryEntry> {
     }
 
     entries
+}
+
+/// Split a `--numstat` path column into `(new_path, old_path)`.
+///
+/// Renames are rendered either as `old => new` or, when the paths share a
+/// prefix/suffix, as `prefix/{old => new}/suffix`. Returns `None` when the
+/// path was not renamed.
+fn split_rename_path(raw: &str) -> Option<(String, String)> {
+    let arrow = raw.find(" => ")?;
+
+    if let (Some(open), Some(close)) = (raw.find('{'), raw.rfind('}'))
+        && open < arrow
+        && arrow < close
+    {
+        let prefix = &raw[..open];
+        let inner = &raw[open + 1..close];
+        let suffix = &raw[close + 1..];
+        let rel = inner.find(" => ")?;
+        let old = format!("{prefix}{}{suffix}", &inner[..rel]);
+        let new = format!("{prefix}{}{suffix}", &inner[rel + 4..]);
+        return Some((new, old));
+    }
+
+    Some((raw[arrow + 4..].to_string(), raw[..arrow].to_string()))
 }
 
 #[cfg(test)]
@@ -371,7 +436,7 @@ def1234567890123456789012345678901234567|fix: bug fix|Jane|2025-04-02T10:00:00+0
 2\t1\tsrc/file.rs
 ";
 
-        let entries = parse_file_history(output);
+        let entries = parse_file_history(output, "src/file.rs");
         assert_eq!(entries.len(), 2);
 
         assert_eq!(entries[0].oid, "abc1234567890123456789012345678901234567");
@@ -381,12 +446,14 @@ def1234567890123456789012345678901234567|fix: bug fix|Jane|2025-04-02T10:00:00+0
         assert_eq!(entries[0].additions, 5);
         assert_eq!(entries[0].deletions, 3);
         assert!(entries[0].old_path.is_none());
+        assert_eq!(entries[0].path, "src/file.rs");
 
         assert_eq!(entries[1].oid, "def1234567890123456789012345678901234567");
         assert_eq!(entries[1].message, "fix: bug fix");
         assert_eq!(entries[1].author, "Jane");
         assert_eq!(entries[1].additions, 2);
         assert_eq!(entries[1].deletions, 1);
+        assert_eq!(entries[1].path, "src/file.rs");
     }
 
     #[test]
@@ -395,19 +462,46 @@ def1234567890123456789012345678901234567|fix: bug fix|Jane|2025-04-02T10:00:00+0
 abc1234567890123456789012345678901234567|refactor: rename module|Alice|2025-04-03T08:00:00+00:00
 
 10\t5\tsrc/old_file.rs => src/new_file.rs
+
+def1234567890123456789012345678901234567|feat: older work|Bob|2025-04-01T08:00:00+00:00
+
+3\t1\tsrc/old_file.rs
 ";
 
-        let entries = parse_file_history(output);
-        assert_eq!(entries.len(), 1);
+        let entries = parse_file_history(output, "src/new_file.rs");
+        assert_eq!(entries.len(), 2);
 
         assert_eq!(entries[0].additions, 10);
         assert_eq!(entries[0].deletions, 5);
         assert_eq!(entries[0].old_path.as_deref(), Some("src/old_file.rs"));
+        assert_eq!(entries[0].path, "src/new_file.rs");
+
+        // Older entries are attributed to the pre-rename path.
+        assert_eq!(entries[1].path, "src/old_file.rs");
+        assert!(entries[1].old_path.is_none());
+    }
+
+    #[test]
+    fn test_parse_file_history_with_braced_rename() {
+        let output = "\
+abc1234567890123456789012345678901234567|refactor: move scene|Alice|2025-04-03T08:00:00+00:00
+
+10\t5\tAssets/{Scenes/SampleScene.unity => Test/Scenes/TestCodex.unity}
+";
+
+        let entries = parse_file_history(output, "Assets/Test/Scenes/TestCodex.unity");
+        assert_eq!(entries.len(), 1);
+
+        assert_eq!(
+            entries[0].old_path.as_deref(),
+            Some("Assets/Scenes/SampleScene.unity")
+        );
+        assert_eq!(entries[0].path, "Assets/Test/Scenes/TestCodex.unity");
     }
 
     #[test]
     fn test_parse_file_history_empty() {
-        let entries = parse_file_history("");
+        let entries = parse_file_history("", "src/file.rs");
         assert!(entries.is_empty());
     }
 }

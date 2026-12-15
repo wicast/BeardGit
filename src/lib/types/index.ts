@@ -770,6 +770,8 @@ export interface FileHistoryEntry {
   additions: number;
   deletions: number;
   old_path: string | null;
+  /** Path of the file at this commit (differs from the current path after a rename). */
+  path: string;
 }
 
 // ---------------------------------------------------------------------------

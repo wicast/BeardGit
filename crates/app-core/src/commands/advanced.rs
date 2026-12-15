@@ -369,6 +369,44 @@ mod tests {
     }
 
     #[test]
+    fn file_history_ignores_similar_copied_file() {
+        let content: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        let (_tmp, path) = create_repo_with_staged_changes(&[("original.txt", &content)]);
+        let repo = Repository::open(&path).unwrap();
+        let _ = repo.create_commit("add original").unwrap();
+
+        // Copy the file without deleting the original. `git log --follow`
+        // mistakes similar copies for renames; the copy must not inherit the
+        // original's history.
+        std::fs::write(path.join("copy.txt"), &content).unwrap();
+        repo.stage_files(&["copy.txt".to_string()]).unwrap();
+        let _ = repo.create_commit("add copy").unwrap();
+
+        let entries = repo.file_history("copy.txt", Some(10)).unwrap();
+        assert_eq!(entries.len(), 1, "copy.txt was added once, got {entries:?}");
+        assert!(entries[0].old_path.is_none());
+        assert_eq!(entries[0].path, "copy.txt");
+    }
+
+    #[test]
+    fn file_history_follows_real_rename() {
+        let (_tmp, path) = create_repo_with_staged_changes(&[("old.txt", "one\ntwo\nthree\n")]);
+        let repo = Repository::open(&path).unwrap();
+        let _ = repo.create_commit("add old").unwrap();
+
+        std::fs::rename(path.join("old.txt"), path.join("new.txt")).unwrap();
+        repo.stage_files(&["old.txt".to_string(), "new.txt".to_string()])
+            .unwrap();
+        let _ = repo.create_commit("rename").unwrap();
+
+        let entries = repo.file_history("new.txt", Some(10)).unwrap();
+        assert_eq!(entries.len(), 2, "rename history, got {entries:?}");
+        assert_eq!(entries[0].path, "new.txt");
+        assert_eq!(entries[0].old_path.as_deref(), Some("old.txt"));
+        assert_eq!(entries[1].path, "old.txt");
+    }
+
+    #[test]
     fn get_rebase_commits_returns_range_oldest_first() {
         let (_tmp, path) = create_repo_with_n_commits(3);
         let repo = Repository::open(&path).unwrap();
