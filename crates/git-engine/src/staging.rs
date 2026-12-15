@@ -9,10 +9,39 @@
 //! its worktree restores would overwrite smudged files with pointer text.
 
 use serde::Serialize;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::error::GitError;
 use crate::repository::Repository;
+
+/// Rename pair lookup, keyed from either side of the pair.
+type RenameCounterpartMaps = (HashMap<String, String>, HashMap<String, String>);
+
+/// Status options that pair delete+add into a single rename on both sides of
+/// the index, matching `git status`.
+///
+/// Without these the Changes view listed one D and one A for every
+/// git-considered rename, and `renames_from_rewrites` is what catches a
+/// renamed file whose content also changed (e.g. a renamed Unity scene whose
+/// serialized YAML differs, similarity < 100%).
+///
+/// Shared by [`Repository::file_statuses`] and
+/// [`Repository::stage_rename_counterparts`] — the two must agree on what
+/// counts as a rename, so a rename the list shows as one row is also staged
+/// as one.
+fn rename_pairing_options() -> git2::StatusOptions {
+    let mut options = git2::StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false)
+        .renames_head_to_index(true)
+        .renames_index_to_workdir(true)
+        .renames_from_rewrites(true);
+    options
+}
 
 /// Status of a single file in the working directory or index.
 #[derive(Debug, Clone, Serialize)]
@@ -29,19 +58,8 @@ impl Repository {
     /// Get the status of all files in the working directory.
     pub fn file_statuses(&self) -> Result<Vec<FileStatus>, GitError> {
         let repo = self.inner();
-        let statuses = repo.statuses(Some(
-            git2::StatusOptions::new()
-                .include_untracked(true)
-                .recurse_untracked_dirs(true)
-                .include_ignored(false)
-                // Match `git status`: pair delete+add into a single rename on
-                // both the HEAD→index and index→workdir sides, including
-                // content-similar (rewrite) cases. Without these the Changes
-                // view listed one D and one A for every git-considered rename.
-                .renames_head_to_index(true)
-                .renames_index_to_workdir(true)
-                .renames_from_rewrites(true),
-        ))?;
+        let mut options = rename_pairing_options();
+        let statuses = repo.statuses(Some(&mut options))?;
 
         let mut result = Vec::new();
         for entry in statuses.iter() {
@@ -152,14 +170,19 @@ impl Repository {
     /// Deleted paths are staged with `git rm --cached --ignore-unmatch`
     /// (index-only, no worktree effect), mirroring the old
     /// `index.remove_path` no-op for paths that were never tracked.
+    ///
+    /// A file the working directory reports as renamed is expanded to both
+    /// paths, so the rename is staged in one call — see
+    /// [`Self::rename_counterpart_paths`].
     pub fn stage_files(&self, paths: &[String]) -> Result<(), GitError> {
         if paths.is_empty() {
             return Ok(());
         }
 
+        let paths = self.rename_counterpart_paths(paths);
         let mut existing: Vec<&str> = Vec::new();
         let mut missing: Vec<&str> = Vec::new();
-        for path in paths {
+        for path in &paths {
             if self.path().join(path).exists() {
                 existing.push(path);
             } else {
@@ -188,12 +211,83 @@ impl Repository {
         Ok(())
     }
 
+    /// Expand a path set to cover both sides of any rename it participates in,
+    /// returning a de-duplicated, sorted path list.
+    ///
+    /// Moving only one side of a rename moves half of it, in both directions:
+    /// `git add new.txt` records the addition while the deletion of `old.txt`
+    /// stays unstaged, and removing only `new.txt` from the index leaves the
+    /// deletion of `old.txt` *staged* — git pairs the two sides into a rename
+    /// only when they move together, so either gesture needed a second click.
+    /// The list shows a rename as a single row under the new path, so callers
+    /// only ever send that one path.
+    ///
+    /// Pairs are collected from both sides of the index: an unstaged rename is
+    /// reported by the index→workdir delta, a staged one by HEAD→index.
+    fn rename_counterpart_paths(&self, paths: &[String]) -> Vec<String> {
+        let Ok((new_to_old, old_to_new)) = self.rename_counterpart_maps() else {
+            return paths.to_vec();
+        };
+
+        let mut expanded: HashSet<String> = HashSet::new();
+        for path in paths {
+            expanded.insert(path.clone());
+            if let Some(counterpart) = new_to_old.get(path).or_else(|| old_to_new.get(path)) {
+                expanded.insert(counterpart.clone());
+            }
+        }
+
+        let mut out: Vec<String> = expanded.into_iter().collect();
+        out.sort();
+        out
+    }
+
+    /// Paths git currently considers a rename pair, keyed both ways so either
+    /// side of the pair expands into both:
+    /// `(new_path -> old_path, old_path -> new_path)`.
+    fn rename_counterpart_maps(&self) -> Result<RenameCounterpartMaps, GitError> {
+        let mut options = rename_pairing_options();
+        let statuses = self.inner().statuses(Some(&mut options))?;
+
+        let (mut new_to_old, mut old_to_new) = (HashMap::new(), HashMap::new());
+        for entry in statuses.iter() {
+            for delta in [entry.index_to_workdir(), entry.head_to_index()] {
+                let Some(delta) = delta else {
+                    continue;
+                };
+                let Some(old) = delta
+                    .old_file()
+                    .path()
+                    .map(|p| p.to_string_lossy().to_string())
+                else {
+                    continue;
+                };
+                let Some(new) = delta
+                    .new_file()
+                    .path()
+                    .map(|p| p.to_string_lossy().to_string())
+                else {
+                    continue;
+                };
+                new_to_old.insert(new.clone(), old.clone());
+                old_to_new.insert(old, new);
+            }
+        }
+
+        Ok((new_to_old, old_to_new))
+    }
+
     /// Unstage specific files (reset from index to HEAD).
     ///
     /// The index is force-re-read before it is rewritten: staging writes it
     /// through the git CLI, and libgit2 caches the index on the Repository
     /// handle, so a handle that touched the index earlier in its life would
     /// otherwise persist a stale copy.
+    ///
+    /// A staged rename is expanded to both paths first: undoing only the new
+    /// side would drop it from the index while leaving the deletion of the old
+    /// side *staged*, so the reverse of staging would need a second click.
+    /// See [`Self::rename_counterpart_paths`].
     pub fn unstage_files(&self, paths: &[String]) -> Result<(), GitError> {
         let repo = self.inner();
         let head = repo.head()?.peel_to_commit()?;
@@ -201,7 +295,8 @@ impl Repository {
 
         let mut index = repo.index()?;
         index.read(true)?;
-        for path in paths {
+        let paths = self.rename_counterpart_paths(paths);
+        for path in &paths {
             if let Ok(entry) = head_tree.get_path(Path::new(path)) {
                 // Reset to HEAD version
                 index.add(&git2::IndexEntry {
@@ -279,6 +374,11 @@ impl Repository {
             return Ok(());
         }
 
+        // Discarding a workdir rename by its new path alone would delete the
+        // new file while the old path stays deleted, so nothing is left in the
+        // working tree and the user loses the rename's content. Expanding to
+        // both paths restores the old side from the index instead.
+        let paths = self.rename_counterpart_paths(paths);
         let repo = self.inner();
         let mut tracked: Vec<&String> = Vec::new();
         let mut untracked: Vec<&String> = Vec::new();
@@ -288,7 +388,7 @@ impl Repository {
             | git2::Status::WT_RENAMED
             | git2::Status::WT_TYPECHANGE;
 
-        for p in paths {
+        for p in &paths {
             // status_file inspects a single path against the working tree and
             // index. Files that are both staged and re-modified will report
             // both INDEX_* and WT_* bits — we route on the WT_* bits because
@@ -596,6 +696,236 @@ mod tests {
                 .iter()
                 .any(|s| s.path == "existing.txt" && s.status == "deleted"),
             "old path must not appear as a separate deleted entry, got {statuses:?}"
+        );
+    }
+
+    /// One click on a workdir rename row must stage the whole rename. Sending
+    /// only the new path (what the list shows) would stage half of it: git
+    /// records the addition while the deletion of the old path stays unstaged,
+    /// and git pairs them into a rename only once both sides are staged — two
+    /// clicks for one rename.
+    #[test]
+    fn test_stage_new_path_of_workdir_rename_stages_the_deletion_too() {
+        let (dir, repo) = create_repo_with_committed_file();
+        fs::rename(
+            dir.path().join("existing.txt"),
+            dir.path().join("renamed.txt"),
+        )
+        .unwrap();
+
+        repo.stage_files(&["renamed.txt".to_string()]).unwrap();
+
+        let statuses = repo.file_statuses().unwrap();
+        assert_eq!(
+            statuses.len(),
+            1,
+            "staging the new path must stage both sides, got {statuses:?}"
+        );
+        assert_eq!(statuses[0].path, "renamed.txt");
+        assert_eq!(statuses[0].status, "renamed");
+        assert!(statuses[0].is_staged);
+
+        // The Staged list is what the user actually sees: one R row, not a
+        // stray A plus a D still sitting in Unstaged.
+        let staged = repo.diff_stats_index().unwrap();
+        assert_eq!(staged.len(), 1, "staged stats: {staged:?}");
+        assert_eq!(staged[0].path, "renamed.txt");
+        assert_eq!(staged[0].status, "renamed");
+        assert_eq!(staged[0].old_path.as_deref(), Some("existing.txt"));
+        assert!(repo.diff_stats_workdir().unwrap().is_empty());
+    }
+
+    /// The inverse direction must work as well, for callers that hold the old
+    /// path (a row opened from the index side, or a multi-select that includes
+    /// the deletion).
+    #[test]
+    fn test_stage_old_path_of_workdir_rename_stages_the_new_path_too() {
+        let (dir, repo) = create_repo_with_committed_file();
+        fs::rename(
+            dir.path().join("existing.txt"),
+            dir.path().join("renamed.txt"),
+        )
+        .unwrap();
+
+        repo.stage_files(&["existing.txt".to_string()]).unwrap();
+
+        let statuses = repo.file_statuses().unwrap();
+        assert_eq!(statuses.len(), 1, "got {statuses:?}");
+        assert_eq!(statuses[0].path, "renamed.txt");
+        assert_eq!(statuses[0].status, "renamed");
+        assert!(statuses[0].is_staged);
+    }
+
+    /// A rename whose content was also edited (similarity < 100%) is the
+    /// `renames_from_rewrites` case: it must still stage as one row in one
+    /// click, mirroring a renamed Unity scene whose serialized YAML changed.
+    #[test]
+    fn test_stage_rewrite_rename_in_one_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let git_repo = git2::Repository::init(dir.path()).unwrap();
+        git_repo
+            .config()
+            .unwrap()
+            .set_str("core.autocrlf", "false")
+            .unwrap();
+        let sig = git2::Signature::now("Test", "test@test.com").unwrap();
+
+        let original: String = (0..40)
+            .map(|i| format!("line {i}: some stable serialized content\n"))
+            .collect();
+        fs::write(dir.path().join("old.txt"), &original).unwrap();
+        let mut index = git_repo.index().unwrap();
+        index.add_path(Path::new("old.txt")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = git_repo.find_tree(tree_id).unwrap();
+        git_repo
+            .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .unwrap();
+        drop(tree);
+
+        let mut edited = original.clone();
+        edited.push_str("an extra trailing line\n");
+        fs::remove_file(dir.path().join("old.txt")).unwrap();
+        fs::write(dir.path().join("new.txt"), &edited).unwrap();
+        drop(git_repo);
+
+        let repo = Repository::open(dir.path()).unwrap();
+        repo.stage_files(&["new.txt".to_string()]).unwrap();
+
+        let statuses = repo.file_statuses().unwrap();
+        assert_eq!(statuses.len(), 1, "got {statuses:?}");
+        assert_eq!(statuses[0].path, "new.txt");
+        assert_eq!(statuses[0].status, "renamed");
+        assert!(statuses[0].is_staged);
+    }
+
+    /// The reverse of the above: unstaging a staged rename must undo both
+    /// sides in one call. Dropping only the new path from the index leaves the
+    /// deletion of the old path *staged*, so the pair still reads as a staged
+    /// rename — the same two-click problem as staging, mirrored.
+    #[test]
+    fn test_unstage_staged_rename_restores_both_sides() {
+        let (dir, repo) = create_repo_with_committed_file();
+        fs::rename(
+            dir.path().join("existing.txt"),
+            dir.path().join("renamed.txt"),
+        )
+        .unwrap();
+        repo.stage_files(&["renamed.txt".to_string()]).unwrap();
+        assert_eq!(repo.file_statuses().unwrap().len(), 1);
+
+        repo.unstage_files(&["renamed.txt".to_string()]).unwrap();
+
+        let statuses = repo.file_statuses().unwrap();
+        assert_eq!(
+            statuses.len(),
+            1,
+            "unstaging the new path must undo both sides, got {statuses:?}"
+        );
+        assert_eq!(statuses[0].path, "renamed.txt");
+        assert_eq!(statuses[0].status, "renamed");
+        assert!(!statuses[0].is_staged);
+
+        // Nothing may remain staged — the old path has to be back in the index.
+        assert!(repo.diff_stats_index().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_unstage_old_path_of_staged_rename_restores_the_pair() {
+        let (dir, repo) = create_repo_with_committed_file();
+        fs::rename(
+            dir.path().join("existing.txt"),
+            dir.path().join("renamed.txt"),
+        )
+        .unwrap();
+        repo.stage_files(&["renamed.txt".to_string()]).unwrap();
+
+        repo.unstage_files(&["existing.txt".to_string()]).unwrap();
+
+        let statuses = repo.file_statuses().unwrap();
+        assert_eq!(statuses.len(), 1, "got {statuses:?}");
+        assert_eq!(statuses[0].path, "renamed.txt");
+        assert_eq!(statuses[0].status, "renamed");
+        assert!(!statuses[0].is_staged);
+        assert!(repo.diff_stats_index().unwrap().is_empty());
+    }
+
+    /// Stage then unstage a rewrite rename (the renamed-Unity-scene case) and
+    /// end exactly where it started: one unstaged rename row, index clean.
+    #[test]
+    fn test_stage_then_unstage_rewrite_rename_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let git_repo = git2::Repository::init(dir.path()).unwrap();
+        git_repo
+            .config()
+            .unwrap()
+            .set_str("core.autocrlf", "false")
+            .unwrap();
+        let sig = git2::Signature::now("Test", "test@test.com").unwrap();
+
+        let original: String = (0..40)
+            .map(|i| format!("line {i}: some stable serialized content\n"))
+            .collect();
+        fs::write(dir.path().join("old.txt"), &original).unwrap();
+        let mut index = git_repo.index().unwrap();
+        index.add_path(Path::new("old.txt")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = git_repo.find_tree(tree_id).unwrap();
+        git_repo
+            .commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .unwrap();
+        drop(tree);
+
+        let mut edited = original.clone();
+        edited.push_str("an extra trailing line\n");
+        fs::remove_file(dir.path().join("old.txt")).unwrap();
+        fs::write(dir.path().join("new.txt"), &edited).unwrap();
+        drop(git_repo);
+
+        let repo = Repository::open(dir.path()).unwrap();
+
+        repo.stage_files(&["new.txt".to_string()]).unwrap();
+        assert_eq!(repo.file_statuses().unwrap().len(), 1);
+        assert!(!repo.diff_stats_index().unwrap().is_empty());
+
+        repo.unstage_files(&["new.txt".to_string()]).unwrap();
+
+        let statuses = repo.file_statuses().unwrap();
+        assert_eq!(statuses.len(), 1, "got {statuses:?}");
+        assert_eq!(statuses[0].path, "new.txt");
+        assert_eq!(statuses[0].status, "renamed");
+        assert!(!statuses[0].is_staged);
+        assert!(repo.diff_stats_index().unwrap().is_empty());
+    }
+
+    /// Discarding a workdir rename by its new path must not leave the working
+    /// tree with neither file: the new side is untracked (so it is deleted) and
+    /// the old side is a deletion that only gets restored if it is asked for.
+    #[test]
+    fn test_discard_workdir_rename_restores_the_old_path() {
+        let (dir, repo) = create_repo_with_committed_file();
+        fs::rename(
+            dir.path().join("existing.txt"),
+            dir.path().join("renamed.txt"),
+        )
+        .unwrap();
+
+        repo.discard_files(&["renamed.txt".to_string()]).unwrap();
+
+        assert!(
+            !dir.path().join("renamed.txt").exists(),
+            "the renamed file should be gone"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("existing.txt")).unwrap(),
+            "original content\n",
+            "the old path must be restored from the index"
+        );
+        assert!(
+            repo.file_statuses().unwrap().is_empty(),
+            "discard should clean up"
         );
     }
 
