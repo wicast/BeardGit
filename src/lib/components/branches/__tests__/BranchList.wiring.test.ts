@@ -14,6 +14,7 @@ vi.mock("../../../api/tauri", () => ({
   pullRemote: vi.fn().mockResolvedValue(1),
   fetchBranch: vi.fn().mockResolvedValue(1),
   deleteRemoteBranch: vi.fn().mockResolvedValue(1),
+  resetToCommit: vi.fn().mockResolvedValue(undefined),
   getBranches: vi.fn().mockResolvedValue([]),
   getBranchCommits: vi.fn().mockResolvedValue([]),
   checkoutBranch: vi.fn(),
@@ -123,10 +124,14 @@ describe("BranchList wiring", () => {
     expect(queryByText("Pull from origin")).toBeNull();
   });
 
-  it("does not offer Fetch on the current branch", async () => {
-    const { getByTestId, queryByText } = render(BranchList);
+  it("offers Fetch on the current branch too, to preview a force-pushed tip", async () => {
+    const { getByTestId, getByText } = render(BranchList);
     await fireEvent.contextMenu(getByTestId("branch-row-main"));
-    expect(queryByText("Fetch from origin")).toBeNull();
+    // HEAD keeps both Pull (merge into HEAD) and Fetch (refresh upstream ref
+    // only) — the latter is how you preview a force-push before resetting.
+    expect(getByText("Pull from origin")).toBeTruthy();
+    await fireEvent.click(getByText("Fetch from origin"));
+    expect(tauriApi.fetchBranch).toHaveBeenCalledWith("origin", "main");
   });
 
   it("lists every remote under a Fetch submenu when there are several", async () => {
@@ -164,6 +169,48 @@ describe("BranchList wiring", () => {
     await fireEvent.contextMenu(getByTestId("branch-row-origin-main"));
     await fireEvent.click(getByText("Pull into current branch"));
     expect(tauriApi.pullRemote).toHaveBeenCalledWith("origin", "main");
+  });
+
+  it("offers the three reset modes on a remote branch", async () => {
+    remoteStore.set([
+      { name: "origin/feature", is_head: false, is_remote: true, oid: "R", upstream: null, ahead: 0, behind: 0, upstream_gone: false },
+    ]);
+    const { getByTestId, getByText, queryByText } = render(BranchList);
+    await fireEvent.contextMenu(getByTestId("branch-row-origin-feature"));
+    expect(queryByText("Reset to here...")).toBeTruthy();
+    await fireEvent.mouseEnter(getByText("Reset to here..."));
+    expect(getByText("Soft (keep changes staged)")).toBeTruthy();
+    expect(getByText("Mixed (unstage changes)")).toBeTruthy();
+    expect(getByText("Hard (discard everything)")).toBeTruthy();
+    remoteStore.set([]);
+  });
+
+  it("resets the current branch onto the remote tip with the chosen mode after confirm", async () => {
+    remoteStore.set([
+      { name: "origin/feature", is_head: false, is_remote: true, oid: "REMOTE_OID", upstream: null, ahead: 0, behind: 0, upstream_gone: false },
+    ]);
+    const { getByTestId, getByText } = render(BranchList);
+    await fireEvent.contextMenu(getByTestId("branch-row-origin-feature"));
+    await fireEvent.mouseEnter(getByText("Reset to here..."));
+    await fireEvent.click(getByText("Soft (keep changes staged)"));
+    // Confirm dialog gates the destructive-ish operation.
+    expect(vi.mocked(tauriApi.resetToCommit)).not.toHaveBeenCalled();
+    await fireEvent.click(getByTestId("dialog-confirm-btn"));
+    expect(tauriApi.resetToCommit).toHaveBeenCalledWith("REMOTE_OID", "soft");
+    remoteStore.set([]);
+  });
+
+  it("cancels the reset without invoking git", async () => {
+    remoteStore.set([
+      { name: "origin/feature", is_head: false, is_remote: true, oid: "REMOTE_OID", upstream: null, ahead: 0, behind: 0, upstream_gone: false },
+    ]);
+    const { getByTestId, getByText } = render(BranchList);
+    await fireEvent.contextMenu(getByTestId("branch-row-origin-feature"));
+    await fireEvent.mouseEnter(getByText("Reset to here..."));
+    await fireEvent.click(getByText("Hard (discard everything)"));
+    await fireEvent.click(getByTestId("dialog-cancel-btn"));
+    expect(tauriApi.resetToCommit).not.toHaveBeenCalled();
+    remoteStore.set([]);
   });
 
   it("offers a --no-ff merge that records a merge commit", async () => {

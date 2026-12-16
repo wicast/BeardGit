@@ -35,6 +35,7 @@
     pullRemote,
     pushRemote,
     deleteRemoteBranch,
+    resetToCommit,
   } from "../../api/tauri";
   import { runMutation } from "../../api/runMutation";
   import { remembered, scoped } from "../../stores/viewMemory";
@@ -157,6 +158,16 @@
   let forceDelete = $state(false);
   let confirmRebase = $state<string | null>(null);
   let confirmForcePush = $state<{ remote: string; branch: string } | null>(null);
+  /**
+   * Pending "reset current branch to a remote tip" confirmation. `ref` is the
+   * `<remote>/<branch>` label shown in the dialog, `oid` is the remote-tracking
+   * ref's tip that HEAD gets moved to, and `mode` is the git reset mode.
+   */
+  let confirmReset = $state<{
+    ref: string;
+    oid: string;
+    mode: "soft" | "mixed" | "hard";
+  } | null>(null);
   /**
    * Remote-branch deletion confirmation. The two fields hold the parsed
    * `<remote>/<branch>` split so the modal can show a clear "delete X
@@ -340,6 +351,33 @@
     };
   }
 
+  /**
+   * Build the "Reset to here" submenu for a remote-tracking branch. Each
+   * mode moves the *currently checked-out* branch to the remote tip
+   * (`contextOid`) — the read-only counterpart of a force-push: after
+   * fetching a rewritten remote ref, reset local HEAD onto it with the
+   * desired worktree/index treatment. Mirrors the graph's reset menu.
+   */
+  function resetMenuItem(): MenuItem {
+    const ref = contextBranch;
+    const oid = contextOid;
+    const modes = [
+      { mode: "soft", label: m.graph_reset_soft() },
+      { mode: "mixed", label: m.graph_reset_mixed() },
+      { mode: "hard", label: m.graph_reset_hard() },
+    ] as const;
+    return {
+      label: m.graph_reset_to(),
+      children: modes.map(({ mode, label }) => ({
+        label,
+        tone: mode === "hard" ? ("danger" as const) : ("default" as const),
+        action: () => {
+          confirmReset = { ref, oid, mode };
+        },
+      })),
+    };
+  }
+
   let menuItems: MenuItem[] = $derived.by(() => {
     const items: MenuItem[] = [];
     const parsedRemote = contextIsRemote ? parseRemoteBranch(contextBranch) : null;
@@ -397,7 +435,15 @@
       });
     }
     if (contextIsRemote) {
+      if (contextOid) {
+        // Reset the current branch onto this remote tip — the companion to
+        // "Fetch from origin" for adopting a force-pushed ref. Kept as a
+        // submenu so a reset --hard never happens on a single click.
+        items.push({ separator: true });
+        items.push(resetMenuItem());
+      }
       if (parsedRemote) {
+        items.push({ separator: true });
         items.push({
           label: "Delete on remote",
           action: () => {
@@ -408,14 +454,15 @@
     }
     if (!contextIsRemote && $remotes.length > 0) {
       items.push({ separator: true });
-      // HEAD gets Pull (fetch + merge into the checked-out branch); any
-      // other local branch gets Fetch, since a pull from here would land
-      // its changes on HEAD instead.
+      // HEAD gets Pull (fetch + merge into the checked-out branch) *and*
+      // Fetch (refresh its upstream ref without merging) — the latter is
+      // how you preview a force-pushed tip before deciding to reset onto it.
+      // A non-HEAD local branch only gets Fetch, since a pull from there
+      // would merge into HEAD instead.
       if (contextIsHead) {
         items.push(pullMenuItem());
-      } else {
-        items.push(fetchMenuItem());
       }
+      items.push(fetchMenuItem());
       items.push(pushMenuItem());
       items.push(forcePushMenuItem());
     }
@@ -650,6 +697,43 @@
       await doPush(remote, branch, true);
     }}
     onCancel={() => (confirmForcePush = null)}
+  />
+{/if}
+
+{#if confirmReset !== null}
+  {@const resetMode = confirmReset.mode}
+  {@const resetLabel =
+    resetMode === "soft"
+      ? m.graph_reset_soft()
+      : resetMode === "mixed"
+        ? m.graph_reset_mixed()
+        : m.graph_reset_hard()}
+  <ConfirmDialog
+    title={m.graph_reset_to()}
+    detail={confirmReset.ref}
+    message={resetMode === "soft"
+      ? m.graph_reset_confirm_soft({ sha: confirmReset.ref })
+      : resetMode === "mixed"
+        ? m.graph_reset_confirm_mixed({ sha: confirmReset.ref })
+        : m.graph_reset_confirm_hard({ sha: confirmReset.ref })}
+    confirmLabel={resetLabel}
+    destructive={resetMode === "hard"}
+    onConfirm={async () => {
+      const { ref, oid, mode } = confirmReset!;
+      confirmReset = null;
+      try {
+        await runMutation({
+          kind: `reset_${mode}`,
+          invoke: () => resetToCommit(oid, mode),
+          successToast: () => `Reset (${mode}) to ${ref}`,
+          failureToastPrefix: "Reset failed",
+          trackAsTask: true,
+        });
+      } catch {
+        // runMutation already surfaced the toast.
+      }
+    }}
+    onCancel={() => (confirmReset = null)}
   />
 {/if}
 
