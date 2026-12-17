@@ -18,6 +18,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { get } from "svelte/store";
 import {
   prFileDiff,
+  mrPrDiffFiles,
   loadingPrFileDiff,
   prFileDiffError,
   loadPrFileDiff,
@@ -71,6 +72,31 @@ describe("loadPrFileDiff", () => {
     await loadPrFileDiff(SAME_REPO_DETAIL, "src/foo.ts");
     expect(get(prFileDiff)).toEqual({ oldContent: "old", newContent: "new", filename: "src/foo.ts", binary: false });
     expect(get(prFileDiffError)).toBeNull();
+  });
+
+  it("loads the base side from old_path for a renamed file", async () => {
+    mrPrDiffFiles.set([
+      {
+        path: "src/new.ts",
+        old_path: "src/old.ts",
+        status: "renamed",
+        additions: 1,
+        deletions: 1,
+        patch: null,
+      },
+    ]);
+    mockInvokeResponse("ensure_commit_local", null);
+    mockInvokeResponse("get_file_at_commit", (args: unknown) => {
+      const { oid, path } = args as { oid: string; path: string };
+      return { kind: "text", data: `${oid}:${path}` };
+    });
+    await loadPrFileDiff(SAME_REPO_DETAIL, "src/new.ts");
+    expect(get(prFileDiff)).toEqual({
+      oldContent: "bbbb:src/old.ts",
+      newContent: "aaaa:src/new.ts",
+      filename: "src/new.ts",
+      binary: false,
+    });
   });
 
   it("ensures BOTH head and base commits are local before reading blobs", async () => {

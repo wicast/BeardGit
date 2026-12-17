@@ -272,6 +272,8 @@ export interface DiffLineInfo {
 
 export interface CommitFileChange {
   path: string;
+  /** Previous path when the file was renamed or copied; absent otherwise. */
+  old_path?: string | null;
   status: string;
 }
 

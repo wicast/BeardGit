@@ -19,7 +19,7 @@
     onContextMenu: (e: MouseEvent, entry: ReflogEntry, index: number) => void;
     onNavigateToGraph: (oid: string) => void;
     onNavigate: (view: string) => void;
-    onFileClick?: (path: string) => void;
+    onFileClick?: (path: string, oldPath?: string | null) => void;
   } = $props();
 </script>
 

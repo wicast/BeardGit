@@ -53,7 +53,7 @@
     showOpenInEditor?: boolean;
     onNavigateToGraph?: (oid: string) => void;
     onClose?: () => void;
-    onFileClick?: (path: string) => void;
+    onFileClick?: (path: string, oldPath?: string | null) => void;
     onNavigate?: (view: string) => void;
   } = $props();
 
@@ -157,7 +157,8 @@
   }
 
   function handleFileSelect(path: string) {
-    onFileClick?.(path);
+    const file = files.find((f) => f.path === path);
+    onFileClick?.(path, file?.old_path ?? null);
   }
 
   /**

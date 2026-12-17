@@ -31,7 +31,7 @@
     commits: CommitInfo[];
     files?: CommitFileChange[];
     loading?: boolean;
-    onFileClick?: (path: string) => void;
+    onFileClick?: (path: string, oldPath?: string | null) => void;
     onClose?: () => void;
     onNavigate?: (view: string) => void;
   } = $props();
@@ -49,7 +49,8 @@
   let ctxFile = $state<string | null>(null);
 
   function handleFileSelect(path: string) {
-    onFileClick?.(path);
+    const file = files.find((f) => f.path === path);
+    onFileClick?.(path, file?.old_path ?? null);
   }
 
   function openFileContextMenu(e: MouseEvent, path: string) {

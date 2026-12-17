@@ -30,13 +30,24 @@ fn delta_status_str(delta: git2::Delta) -> &'static str {
 /// Pair delete+add deltas into renames/copies where content is similar
 /// enough (libgit2 defaults ≈ git's 50% similarity).
 ///
-/// Display-only. Never call this on diffs that feed the hunk-staging patch
-/// builder (`diff_workdir` / `diff_index` / `diff_single_file`): that path
-/// models a rename as a separate delete+add and does not emit
-/// `rename from`/`rename to` headers, so a detected-rename delta would
-/// produce a patch that `git apply` rejects.
-fn detect_renames(diff: &mut Diff) -> Result<(), GitError> {
-    diff.find_similar(None)?;
+/// `include_untracked` must be set for index→workdir diffs: without it
+/// libgit2 refuses to pair an untracked new path with the deleted tracked
+/// path, so an unstaged rename would stay a delete+add pair. Tree-to-tree
+/// and tree-to-index diffs don't have untracked entries and can leave it off.
+///
+/// Display-only. Never call this on the list endpoints (`diff_workdir` /
+/// `diff_index`): those still model a rename as a separate delete+add for
+/// callers that expect the raw pair. The hunk-staging path (`diff_single_file`)
+/// does enable it and [`crate::hunk_staging`] emits `rename from`/`rename to`
+/// headers so the generated patch applies.
+fn detect_renames(diff: &mut Diff, include_untracked: bool) -> Result<(), GitError> {
+    if include_untracked {
+        let mut opts = git2::DiffFindOptions::new();
+        opts.for_untracked(true);
+        diff.find_similar(Some(&mut opts))?;
+    } else {
+        diff.find_similar(None)?;
+    }
     Ok(())
 }
 
@@ -102,8 +113,29 @@ fn delta_display_path(delta: &git2::DiffDelta) -> String {
 pub struct CommitFileChange {
     /// Repo-relative path of the file (new path for renames).
     pub path: String,
+    /// Previous path when the file was renamed or copied; omitted otherwise.
+    /// Diff views use it to load the old side of a rename from the path the
+    /// file had before the rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
     /// Change type: `"added"`, `"deleted"`, `"modified"`, `"renamed"`, or `"copied"`.
     pub status: String,
+}
+
+/// Build a [`CommitFileChange`] from a libgit2 diff delta.
+fn commit_file_change(delta: &git2::DiffDelta) -> CommitFileChange {
+    let old_path = match delta.status() {
+        git2::Delta::Renamed | git2::Delta::Copied => delta
+            .old_file()
+            .path()
+            .map(|p| p.to_string_lossy().to_string()),
+        _ => None,
+    };
+    CommitFileChange {
+        path: delta_display_path(delta),
+        old_path,
+        status: delta_status_str(delta.status()).to_string(),
+    }
 }
 
 /// Aggregated diff for a set of (possibly non-contiguous) selected commits.
@@ -243,13 +275,12 @@ impl Repository {
     /// Diff between working directory and index (unstaged changes).
     ///
     /// Rename/copy detection is intentionally NOT enabled here (nor in
-    /// [`Repository::diff_index`] / [`Repository::diff_single_file`]): the
-    /// hunk-staging patch builder (`hunk_staging::build_patch`) models a
-    /// rename as a separate delete+add and does not emit `rename from`/
-    /// `rename to` headers, so a detected-rename delta would produce a patch
-    /// that `git apply` rejects. Callers that need rename status use
-    /// `file_statuses` / the stats + commit-files paths instead — those run
-    /// [`detect_renames`].
+    /// [`Repository::diff_index`]): those list endpoints are display-only
+    /// today, but leaving delete+add pairs preserves their existing shape.
+    /// [`Repository::diff_single_file`] does enable it so the Changes diff
+    /// pane only shows the real edits of a rename; [`crate::hunk_staging`]
+    /// emits `rename from`/`rename to` headers for that delta so the
+    /// generated patch still applies.
     pub fn diff_workdir(&self) -> Result<Vec<FileDiff>, GitError> {
         let repo = self.inner();
         // `recurse_untracked_dirs` matters: without it libgit2 collapses an
@@ -290,14 +321,11 @@ impl Repository {
         };
 
         let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
-        detect_renames(&mut diff)?;
+        detect_renames(&mut diff, false)?;
 
         let mut files = Vec::new();
         for delta in diff.deltas() {
-            files.push(CommitFileChange {
-                path: delta_display_path(&delta),
-                status: delta_status_str(delta.status()).to_string(),
-            });
+            files.push(commit_file_change(&delta));
         }
         Ok(files)
     }
@@ -323,13 +351,10 @@ impl Repository {
         let to_tree = to_commit.tree()?;
 
         let mut diff = repo.diff_tree_to_tree(Some(&from_tree), Some(&to_tree), None)?;
-        detect_renames(&mut diff)?;
+        detect_renames(&mut diff, false)?;
         let mut files = Vec::new();
         for delta in diff.deltas() {
-            files.push(CommitFileChange {
-                path: delta_display_path(&delta),
-                status: delta_status_str(delta.status()).to_string(),
-            });
+            files.push(commit_file_change(&delta));
         }
         Ok(files)
     }
@@ -408,12 +433,19 @@ impl Repository {
 
         let result_tree = repo.find_tree(acc_tree)?;
         let mut diff = repo.diff_tree_to_tree(Some(&base_tree), Some(&result_tree), None)?;
-        detect_renames(&mut diff)?;
+        detect_renames(&mut diff, false)?;
         let files = collect_file_diffs(&diff)?
             .into_iter()
-            .map(|f| CommitFileChange {
-                path: f.path,
-                status: f.status,
+            .map(|f| {
+                let old_path = match f.status.as_str() {
+                    "renamed" | "copied" => f.old_path,
+                    _ => None,
+                };
+                CommitFileChange {
+                    path: f.path,
+                    old_path,
+                    status: f.status,
+                }
             })
             .collect();
 
@@ -502,7 +534,7 @@ impl Repository {
             None
         };
         let mut diff = repo.diff_tree_to_tree(old_tree.as_ref(), Some(&new_tree), None)?;
-        detect_renames(&mut diff)?;
+        detect_renames(&mut diff, false)?;
         let files = collect_file_diffs(&diff)?;
         Ok(files.into_iter().map(|f| (f.path.clone(), f)).collect())
     }
@@ -537,6 +569,11 @@ impl Repository {
     /// file" control sends — note that a large enough file still hits
     /// [`MAX_FILE_DIFF_LINES`] and comes back `truncated`, which the UI
     /// already renders as a placeholder.
+    ///
+    /// When `path` is the new path of a rename shown in the Changes list,
+    /// the pre-rename path is pulled into the diff and rename detection
+    /// runs, so the hunks only cover lines that actually changed rather than
+    /// rendering the whole file as newly added.
     pub fn diff_single_file(
         &self,
         path: &str,
@@ -544,12 +581,16 @@ impl Repository {
         context_lines: Option<u32>,
     ) -> Result<Option<FileDiff>, GitError> {
         let repo = self.inner();
+        let old_path = self.rename_old_path(path, staged)?;
         let mut opts = DiffOptions::new();
         opts.pathspec(path);
+        if let Some(old_path) = &old_path {
+            opts.pathspec(old_path.as_str());
+        }
         if let Some(n) = context_lines {
             opts.context_lines(n);
         }
-        let diff = if staged {
+        let mut diff = if staged {
             let head_tree = repo.head()?.peel_to_tree()?;
             repo.diff_tree_to_index(Some(&head_tree), None, Some(&mut opts))?
         } else {
@@ -558,6 +599,9 @@ impl Repository {
                 .show_untracked_content(true);
             repo.diff_index_to_workdir(None, Some(&mut opts))?
         };
+        if old_path.is_some() {
+            detect_renames(&mut diff, !staged)?;
+        }
         let diffs = collect_file_diffs(&diff)?;
         Ok(diffs.into_iter().find(|d| d.path == path))
     }
@@ -581,7 +625,7 @@ impl Repository {
                     .show_untracked_content(true),
             ),
         )?;
-        detect_renames(&mut diff)?;
+        detect_renames(&mut diff, true)?;
         collect_file_stats(&diff)
     }
 
@@ -591,7 +635,7 @@ impl Repository {
         let repo = self.inner();
         let head_tree = repo.head()?.peel_to_tree()?;
         let mut diff = repo.diff_tree_to_index(Some(&head_tree), None, None)?;
-        detect_renames(&mut diff)?;
+        detect_renames(&mut diff, false)?;
         collect_file_stats(&diff)
     }
 }
@@ -1309,6 +1353,7 @@ mod tests {
             "rename must collapse to one entry, not delete+add: {files:?}"
         );
         assert_eq!(files[0].path, "renamed.txt");
+        assert_eq!(files[0].old_path.as_deref(), Some("test.txt"));
         assert_eq!(files[0].status, "renamed");
     }
 
@@ -1337,6 +1382,7 @@ mod tests {
         let files = repo.diff_commits(&first_oid, &second_oid).unwrap();
         assert_eq!(files.len(), 1, "diff between commits must collapse rename: {files:?}");
         assert_eq!(files[0].path, "renamed.txt");
+        assert_eq!(files[0].old_path.as_deref(), Some("test.txt"));
         assert_eq!(files[0].status, "renamed");
     }
 
@@ -1713,5 +1759,91 @@ diff --git a/b.txt b/b.txt
             .expect("untracked file must have a diff");
         assert_eq!(d.status, "untracked");
         assert!(d.additions > 0);
+    }
+
+    /// A staged rename must diff the old path's content against the new
+    /// path's content — otherwise every unchanged line is reported as added.
+    #[test]
+    fn test_diff_single_file_staged_rename_shows_only_changes() {
+        let (dir, repo) = create_repo_with_file();
+        let original: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        fs::write(dir.path().join("test.txt"), &original).unwrap();
+        stage_and_commit(&repo, dir.path(), "test.txt");
+
+        let edited = original.replace("line 10\n", "line 10 changed\n");
+        fs::remove_file(dir.path().join("test.txt")).unwrap();
+        fs::write(dir.path().join("renamed.txt"), &edited).unwrap();
+        repo.stage_all().unwrap();
+
+        let diff = repo
+            .diff_single_file("renamed.txt", true, None)
+            .unwrap()
+            .expect("staged rename must have a diff");
+        assert_eq!(diff.status, "renamed");
+        assert_eq!(diff.old_path.as_deref(), Some("test.txt"));
+        assert_eq!(diff.additions, 1, "only the edited line is added");
+        assert_eq!(diff.deletions, 1, "only the replaced line is deleted");
+    }
+
+    /// Same for an unstaged rename in the working tree.
+    #[test]
+    fn test_diff_single_file_workdir_rename_shows_only_changes() {
+        let (dir, repo) = create_repo_with_file();
+        let original: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        fs::write(dir.path().join("test.txt"), &original).unwrap();
+        stage_and_commit(&repo, dir.path(), "test.txt");
+
+        let edited = original.replace("line 10\n", "line 10 changed\n");
+        fs::remove_file(dir.path().join("test.txt")).unwrap();
+        fs::write(dir.path().join("renamed.txt"), &edited).unwrap();
+
+        let diff = repo
+            .diff_single_file("renamed.txt", false, None)
+            .unwrap()
+            .expect("workdir rename must have a diff");
+        assert_eq!(diff.status, "renamed");
+        assert_eq!(diff.old_path.as_deref(), Some("test.txt"));
+        assert_eq!(diff.additions, 1, "only the edited line is added");
+        assert_eq!(diff.deletions, 1, "only the replaced line is deleted");
+    }
+
+    /// The Changes-list stats for an unstaged rename must also count only the
+    /// edited lines, not the whole file as newly added.
+    #[test]
+    fn test_diff_stats_workdir_rename_shows_only_changes() {
+        let (dir, repo) = create_repo_with_file();
+        let original: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        fs::write(dir.path().join("test.txt"), &original).unwrap();
+        stage_and_commit(&repo, dir.path(), "test.txt");
+
+        let edited = original.replace("line 10\n", "line 10 changed\n");
+        fs::remove_file(dir.path().join("test.txt")).unwrap();
+        fs::write(dir.path().join("renamed.txt"), &edited).unwrap();
+
+        let stats = repo.diff_stats_workdir().unwrap();
+        let renamed = stats
+            .iter()
+            .find(|s| s.path == "renamed.txt")
+            .expect("renamed path must appear in workdir stats");
+        assert_eq!(renamed.status, "renamed");
+        assert_eq!(renamed.old_path.as_deref(), Some("test.txt"));
+        assert_eq!((renamed.additions, renamed.deletions), (1, 1));
+    }
+
+    /// A pure rename with no content change must produce no hunks at all.
+    #[test]
+    fn test_diff_single_file_pure_rename_has_no_hunks() {
+        let (dir, repo) = create_repo_with_file();
+        fs::rename(dir.path().join("test.txt"), dir.path().join("renamed.txt")).unwrap();
+        repo.stage_all().unwrap();
+
+        let diff = repo
+            .diff_single_file("renamed.txt", true, None)
+            .unwrap()
+            .expect("staged rename must have a diff");
+        assert_eq!(diff.status, "renamed");
+        assert_eq!(diff.old_path.as_deref(), Some("test.txt"));
+        assert!(diff.hunks.is_empty(), "pure rename has nothing to show");
+        assert_eq!((diff.additions, diff.deletions), (0, 0));
     }
 }

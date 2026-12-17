@@ -40,6 +40,7 @@ import {
   selectCommitRange,
   clearCommitSelection,
   openAggregatedFileDiff,
+  fetchDiffSides,
 } from "../graph";
 import type { GraphViewport, LayoutNode, CommitInfo } from "$lib/types";
 import {
@@ -327,6 +328,19 @@ describe("multi-commit selection", () => {
     });
     expect(getFileAtCommit).toHaveBeenCalledWith("base", "a.ts");
     expect(getFileAtCommit).toHaveBeenCalledWith("c2", "a.ts");
+  });
+
+  it("fetchDiffSides loads the old side from old_path for a rename", async () => {
+    vi.mocked(getFileAtCommit).mockImplementation(async (oid: string, path: string) => ({
+      kind: "text",
+      data: `${oid}:${path}`,
+    }));
+
+    const panel = await fetchDiffSides("new-oid", "old-oid", "new.ts", "old.ts");
+    expect(panel.oldContent).toBe("old-oid:old.ts");
+    expect(panel.newContent).toBe("new-oid:new.ts");
+    expect(getFileAtCommit).toHaveBeenCalledWith("old-oid", "old.ts");
+    expect(getFileAtCommit).toHaveBeenCalledWith("new-oid", "new.ts");
   });
 
   it("uses the precise aggregate for a non-contiguous selection", async () => {

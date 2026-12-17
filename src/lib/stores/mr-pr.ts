@@ -579,8 +579,10 @@ export async function loadPrFileDiff(detail: MrPrDetail, path: string): Promise<
     // FETCH_HEAD. Both calls are cheap no-ops once the sha is cached.
     await ensureShaLocal(slice, head_sha, head_repo_url);
     await ensureShaLocal(slice, base_sha, null);
+    // Renamed files keep their base content under the pre-rename path.
+    const oldPath = get(slice.diffFiles).find((f) => f.path === path)?.old_path ?? path;
     const [oldR, newR] = await Promise.all([
-      getFileAtCommit(base_sha, path).catch(() => ({ kind: "text" as const, data: "" })),
+      getFileAtCommit(base_sha, oldPath).catch(() => ({ kind: "text" as const, data: "" })),
       getFileAtCommit(head_sha, path).catch(() => ({ kind: "text" as const, data: "" })),
     ]);
     if (requestId !== slice.prFileDiffRequestId) return;

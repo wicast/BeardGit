@@ -277,6 +277,47 @@ impl Repository {
         Ok((new_to_old, old_to_new))
     }
 
+    /// For a rename the Changes view shows as one row under the new path,
+    /// return the path the file had before the rename on the requested side
+    /// of the index (HEAD→index when `staged`, index→workdir otherwise).
+    ///
+    /// Used by [`crate::diff`]'s single-file diff so the diff pane compares
+    /// the old path's content against the new path's content and shows only
+    /// the lines that actually changed, instead of treating the new path as
+    /// a brand-new file.
+    pub(crate) fn rename_old_path(
+        &self,
+        path: &str,
+        staged: bool,
+    ) -> Result<Option<String>, GitError> {
+        let mut options = rename_pairing_options();
+        let statuses = self.inner().statuses(Some(&mut options))?;
+
+        for entry in statuses.iter() {
+            let delta = if staged {
+                entry.head_to_index()
+            } else {
+                entry.index_to_workdir()
+            };
+            let Some(delta) = delta else {
+                continue;
+            };
+            let Some(new) = delta.new_file().path().and_then(|p| p.to_str()) else {
+                continue;
+            };
+            if new != path {
+                continue;
+            }
+            let Some(old) = delta.old_file().path().and_then(|p| p.to_str()) else {
+                continue;
+            };
+            if old != new {
+                return Ok(Some(old.to_string()));
+            }
+        }
+        Ok(None)
+    }
+
     /// Unstage specific files (reset from index to HEAD).
     ///
     /// The index is force-re-read before it is rewritten: staging writes it

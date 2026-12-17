@@ -67,10 +67,15 @@ export async function fetchDiffSides(
   oid: string,
   parentOid: string | null,
   path: string,
+  oldPath?: string | null,
 ): Promise<RawDiffContent> {
+  // A rename keeps its content under the pre-rename path on the old side.
+  // Without `oldPath`, the lookup falls back to `path` (non-renames), and a
+  // missing old blob would render the whole file as newly added.
+  const oldSidePath = oldPath || path;
   const [oldRes, newRes]: [FetchSide, FetchSide] = await Promise.all([
     parentOid
-      ? getFileAtCommit(parentOid, path).catch(() => EMPTY_TEXT)
+      ? getFileAtCommit(parentOid, oldSidePath).catch(() => EMPTY_TEXT)
       : Promise.resolve(EMPTY_TEXT),
     getFileAtCommit(oid, path).catch(() => EMPTY_TEXT),
   ]);
@@ -651,7 +656,7 @@ export function clearCommitSelection() {
  * root). Reuses the normal file-diff panel; the version guard keeps a late
  * response from landing after the selection changed.
  */
-export async function openAggregatedFileDiff(path: string) {
+export async function openAggregatedFileDiff(path: string, oldPath?: string | null) {
   const slice = getActiveRepoState().graph;
   const version = get(slice.multiVersion);
   // Precise mode diffs the aggregated result tree against the base commit
@@ -665,7 +670,7 @@ export async function openAggregatedFileDiff(path: string) {
   slice.loadingFileDiff.set(true);
   slice.fileDiffPanel.set(null);
   try {
-    const panel = await fetchDiffSides(newSide, oldSide, path);
+    const panel = await fetchDiffSides(newSide, oldSide, path, oldPath);
     if (get(slice.multiVersion) !== version) return;
     slice.fileDiffPanel.set(panel);
   } finally {
@@ -701,13 +706,13 @@ export function clearRefFiles() {
  * it in the DiffEditor panel.  The "old" side is the file at the
  * commit's first parent; the "new" side is the file at the commit itself.
  */
-export async function openFileDiff(oid: string, path: string) {
+export async function openFileDiff(oid: string, path: string, oldPath?: string | null) {
   loadingFileDiff.set(true);
   fileDiffPanel.set(null);
   try {
     const commit = get(selectedCommit);
     const parentOid = commit?.parents?.[0] ?? null;
-    fileDiffPanel.set(await fetchDiffSides(oid, parentOid, path));
+    fileDiffPanel.set(await fetchDiffSides(oid, parentOid, path, oldPath));
   } finally {
     loadingFileDiff.set(false);
   }

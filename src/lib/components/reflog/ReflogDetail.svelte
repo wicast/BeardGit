@@ -19,7 +19,7 @@
     entry: ReflogEntry;
     onNavigateToGraph?: (oid: string) => void;
     onNavigate?: (view: string) => void;
-    onFileClick?: (path: string) => void;
+    onFileClick?: (path: string, oldPath?: string | null) => void;
   } = $props();
 
   let commit = $state<CommitInfo | null>(null);

@@ -188,7 +188,9 @@ export async function openCompareFileDiff(path: string): Promise<void> {
   slice.diffError.set(null);
   try {
     const from = diffFrom(a, get(slice.mode), get(slice.mergeBase));
-    const diff = await fetchDiffSides(b, from, path);
+    // A renamed file's old side lives under the pre-rename path at `from`.
+    const oldPath = get(slice.files).find((f) => f.path === path)?.old_path ?? null;
+    const diff = await fetchDiffSides(b, from, path, oldPath);
     if (requestId !== slice.diffRequestId) return;
     slice.openDiff.set(diff);
   } catch (e) {

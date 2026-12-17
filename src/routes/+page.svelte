@@ -742,24 +742,24 @@
     await loadStagingDiff(path, staged);
   }
 
-  async function handleBranchFileClick(path: string) {
+  async function handleBranchFileClick(path: string, oldPath?: string | null) {
     const commit = $branchSelectedCommit;
     if (!commit) return;
     const parentOid = commit.parents?.[0] ?? null;
     try {
-      branchFileDiff.set(await fetchDiffSides(commit.oid, parentOid, path));
+      branchFileDiff.set(await fetchDiffSides(commit.oid, parentOid, path, oldPath));
     } catch {
       branchFileDiff.set(null);
     }
   }
 
-  async function handleReflogFileClick(path: string) {
+  async function handleReflogFileClick(path: string, oldPath?: string | null) {
     const entry = get(selectedReflogEntryStore);
     if (!entry) return;
     try {
       const detail = await api.getCommitDetail(entry.oid);
       const parentOid = detail.parents?.[0] ?? null;
-      reflogFileDiff.set(await fetchDiffSides(entry.oid, parentOid, path));
+      reflogFileDiff.set(await fetchDiffSides(entry.oid, parentOid, path, oldPath));
     } catch {
       reflogFileDiff.set(null);
     }
@@ -1298,7 +1298,7 @@
             files={$aggregatedFiles}
             loading={$loadingAggregated}
             onClose={clearCommitSelection}
-            onFileClick={(path) => openAggregatedFileDiff(path)}
+            onFileClick={(path, oldPath) => openAggregatedFileDiff(path, oldPath)}
             onNavigate={handleNavigate}
           />
         {:else if $selectedCommit}
@@ -1310,7 +1310,7 @@
               selectedCommit.set(null);
               selectedCommitFiles.set([]);
             }}
-            onFileClick={(path) => openFileDiff($selectedCommit!.oid, path)}
+            onFileClick={(path, oldPath) => openFileDiff($selectedCommit!.oid, path, oldPath)}
             onNavigateToGraph={(oid) => navigateToCommit(oid)}
             onNavigate={handleNavigate}
           />

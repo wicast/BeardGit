@@ -177,6 +177,24 @@ describe("compare store", () => {
     expect(diff?.oldContent).toBe("content-of-base0");
   });
 
+  it("openCompareFileDiff reads the old side from old_path for a rename", async () => {
+    mockCompareBackend({
+      files: [{ path: "new.ts", old_path: "old.ts", status: "renamed" }],
+    });
+    mockInvokeResponse("get_file_at_commit", (args: Record<string, unknown>) => ({
+      kind: "text",
+      data: `${args.oid}:${args.path}`,
+    }));
+    compareRefA.set("main");
+    compareRefB.set("feature");
+    await runCompare();
+
+    await openCompareFileDiff("new.ts");
+    const diff = get(compareOpenDiff);
+    expect(diff?.oldContent).toBe("base0:old.ts");
+    expect(diff?.newContent).toBe("feature:new.ts");
+  });
+
   it("setCompareRefB triggers a compare when A is already set", async () => {
     mockCompareBackend();
     setCompareRefA("main");

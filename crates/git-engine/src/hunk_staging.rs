@@ -232,8 +232,15 @@ fn build_patch(
 ) -> Result<String, GitError> {
     let mut patch = String::new();
 
-    // File header
+    // File header. A detected rename has `old_path != path`; `git apply`
+    // needs the extended rename headers to move the index entry instead of
+    // rejecting a patch whose `---`/`+++` paths differ.
     let old_path = diff.old_path.as_deref().unwrap_or(path);
+    if old_path != path {
+        patch.push_str(&format!("diff --git a/{old_path} b/{path}\n"));
+        patch.push_str(&format!("rename from {old_path}\n"));
+        patch.push_str(&format!("rename to {path}\n"));
+    }
     patch.push_str(&format!("--- a/{old_path}\n"));
     patch.push_str(&format!("+++ b/{path}\n"));
 
@@ -1577,6 +1584,125 @@ mod tests {
         assert!(
             blob.starts_with("version https://git-lfs.github.com/spec/v1"),
             "index must hold HEAD's pointer after unstage, got: {blob:?}"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // Rename hunk staging
+    // -----------------------------------------------------------------------
+
+    /// Commit a 20-line `test.txt`, then rename it to `renamed.txt` in the
+    /// working tree with two distant line edits (two hunks).
+    fn repo_rename_with_two_edits() -> (tempfile::TempDir, Repository) {
+        let (dir, repo) = create_repo_with_file();
+        let original: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        fs::write(dir.path().join("test.txt"), &original).unwrap();
+        {
+            let git_repo = repo.inner();
+            let sig = git2::Signature::now("Test", "test@test.com").unwrap();
+            let mut idx = git_repo.index().unwrap();
+            idx.add_path(Path::new("test.txt")).unwrap();
+            idx.write().unwrap();
+            let tree = git_repo.find_tree(idx.write_tree().unwrap()).unwrap();
+            let parent = git_repo.head().unwrap().peel_to_commit().unwrap();
+            git_repo
+                .commit(Some("HEAD"), &sig, &sig, "expand", &tree, &[&parent])
+                .unwrap();
+        }
+
+        let mut lines: Vec<String> = (1..=20).map(|i| format!("line {i}")).collect();
+        lines[1] = "CHANGED TOP".to_string();
+        lines[18] = "CHANGED BOTTOM".to_string();
+        let edited = lines.join("\n") + "\n";
+        fs::remove_file(dir.path().join("test.txt")).unwrap();
+        fs::write(dir.path().join("renamed.txt"), &edited).unwrap();
+        (dir, repo)
+    }
+
+    /// Staging one hunk of an unstaged rename must stage the rename pair and
+    /// only the selected edit — the generated patch carries `rename from`/
+    /// `rename to` headers so `git apply --cached` accepts it.
+    #[test]
+    fn test_stage_hunks_on_workdir_rename_stages_the_selected_hunk() {
+        let (_dir, repo) = repo_rename_with_two_edits();
+
+        let diff = repo
+            .diff_single_file("renamed.txt", false, None)
+            .unwrap()
+            .expect("the rename edits must produce a diff");
+        assert_eq!(diff.status, "renamed");
+        assert_eq!(diff.old_path.as_deref(), Some("test.txt"));
+        assert_eq!(diff.hunks.len(), 2, "two distant edits, two hunks");
+
+        repo.stage_hunks(
+            "renamed.txt",
+            &[HunkSelection {
+                hunk_index: 0,
+                line_ranges: None,
+            }],
+            None,
+        )
+        .expect("staging a hunk of a rename must apply");
+
+        let staged = repo
+            .diff_single_file("renamed.txt", true, None)
+            .unwrap()
+            .expect("the selected hunk must be staged as a rename");
+        assert_eq!(staged.status, "renamed");
+        assert_eq!(staged.old_path.as_deref(), Some("test.txt"));
+        let staged_adds: Vec<&str> = staged
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.origin == '+')
+            .map(|l| l.content.trim())
+            .collect();
+        assert_eq!(staged_adds, ["CHANGED TOP"]);
+
+        let left = repo
+            .diff_single_file("renamed.txt", false, None)
+            .unwrap()
+            .expect("the second hunk must remain unstaged");
+        let left_adds: Vec<&str> = left
+            .hunks
+            .iter()
+            .flat_map(|h| h.lines.iter())
+            .filter(|l| l.origin == '+')
+            .map(|l| l.content.trim())
+            .collect();
+        assert_eq!(left_adds, ["CHANGED BOTTOM"]);
+    }
+
+    /// Unstaging every hunk of a staged rename reverses the rename too, so
+    /// the index goes back to the old path at HEAD.
+    #[test]
+    fn test_unstage_hunks_on_staged_rename_restores_old_path() {
+        let (_dir, repo) = repo_rename_with_two_edits();
+        repo.stage_all().unwrap();
+
+        let staged = repo
+            .diff_single_file("renamed.txt", true, None)
+            .unwrap()
+            .expect("staged rename must have a diff");
+        assert_eq!(staged.status, "renamed");
+        let selections: Vec<HunkSelection> = (0..staged.hunks.len())
+            .map(|i| HunkSelection {
+                hunk_index: i,
+                line_ranges: None,
+            })
+            .collect();
+        repo.unstage_hunks("renamed.txt", &selections, None)
+            .expect("unstaging a renamed hunk must apply");
+
+        let statuses = repo.file_statuses().unwrap();
+        assert!(
+            !statuses.iter().any(|s| s.is_staged),
+            "nothing may remain staged after unstaging the whole rename: {statuses:?}"
+        );
+        assert_eq!(
+            repo.get_file_index("test.txt").unwrap(),
+            (1..=20).map(|i| format!("line {i}\n")).collect::<String>(),
+            "index must hold HEAD's old-path content again"
         );
     }
 }

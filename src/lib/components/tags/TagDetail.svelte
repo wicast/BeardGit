@@ -59,8 +59,9 @@
   async function handleFileClick(path: string) {
     if (!$selectedCommitInfo) return;
     const parentOid = $selectedCommitInfo.parents?.[0] ?? null;
+    const oldPath = $selectedCommitFiles?.find((f) => f.path === path)?.old_path ?? null;
     try {
-      fileDiff = await fetchDiffSides($selectedCommitInfo.oid, parentOid, path);
+      fileDiff = await fetchDiffSides($selectedCommitInfo.oid, parentOid, path, oldPath);
     } catch {
       fileDiff = null;
     }
