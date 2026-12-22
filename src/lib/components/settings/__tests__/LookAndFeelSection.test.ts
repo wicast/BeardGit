@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, fireEvent } from "@testing-library/svelte";
 import { tick } from "svelte";
+import * as m from "$lib/paraglide/messages";
 
 vi.mock("$lib/stores/locale", async () => {
   const { writable } = await import("svelte/store");
@@ -63,7 +64,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("LookAndFeelSection", () => {
-  it("renders a single language <select> with both locale options", async () => {
+  it("renders a single language <select> with all locale options", async () => {
     const { container } = render(LookAndFeelSection);
     await tick();
 
@@ -75,8 +76,12 @@ describe("LookAndFeelSection", () => {
     const options = Array.from(
       languageSelects[0].querySelectorAll("option"),
     ).map((opt) => opt.value);
-    expect(options).toContain("en-US");
-    expect(options).toContain("es-ES");
+    expect(options).toEqual(["en-US", "es-ES", "zh-CN"]);
+  });
+
+  it("provides Chinese translations for the zh-CN locale", () => {
+    expect(m.sidebar_changes({}, { locale: "zh-CN" })).toBe("更改");
+    expect(m.commit_detail_author_date({}, { locale: "zh-CN" })).toBe("作者日期");
   });
 
   it("renders the theme-auto checkbox, theme <select>, and UI-scale <select>", async () => {

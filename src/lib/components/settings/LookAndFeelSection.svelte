@@ -38,6 +38,7 @@
   const languages = [
     { tag: "en-US", label: "English (US)" },
     { tag: "es-ES", label: "Español (ES)" },
+    { tag: "zh-CN", label: "简体中文" },
   ];
 
   const scaleOptions = [80, 90, 100, 110, 125, 150];
