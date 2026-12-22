@@ -1,5 +1,24 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { get } from "svelte/store";
+
+// jsdom's localStorage in this environment lacks removeItem/clear.
+const lsStore = vi.hoisted(() => {
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      clear: () => store.clear(),
+    },
+  });
+  return store;
+});
 import { activeRepoPath } from "../repo-state";
 import { __resetViewMemory, forgetScope, remembered, rememberedPersisted, scoped } from "../viewMemory";
 
