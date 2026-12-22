@@ -32,6 +32,55 @@ import { activeRepoPath } from "./repo-state";
 
 const cells = new Map<string, Writable<unknown>>();
 
+/**
+ * localStorage-backed cells. `viewMemory` itself is RAM-only; this is for
+ * the handful of UI states users expect to survive a restart (e.g. which
+ * branch folders were collapsed). Keys are the same `scoped` strings, so
+ * each repository keeps its own state.
+ */
+const PERSIST_KEY = "beardgit:view-memory:v1";
+let persistedCellsCache: Record<string, unknown> | null = null;
+
+/** Decode the one non-JSON value we store: a Set of paths. */
+function decodePersisted(value: unknown): unknown {
+  if (value && typeof value === "object" && "__beardgitSet" in value) {
+    return new Set((value as { __beardgitSet: unknown[] }).__beardgitSet);
+  }
+  return value;
+}
+
+/** Encode a Set as JSON so collapsed-folder sets round-trip. */
+function encodePersisted(value: unknown): unknown {
+  if (value instanceof Set) return { __beardgitSet: [...value] };
+  return value;
+}
+
+function persistedCells(): Record<string, unknown> {
+  if (persistedCellsCache) return persistedCellsCache;
+  let loaded: Record<string, unknown> = {};
+  if (typeof localStorage !== "undefined") {
+    try {
+      const raw = localStorage.getItem(PERSIST_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      if (parsed && typeof parsed === "object") loaded = parsed;
+    } catch {
+      // Corrupt or unavailable storage — start fresh.
+    }
+  }
+  persistedCellsCache = loaded;
+  return loaded;
+}
+
+function writePersisted(): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(PERSIST_KEY, JSON.stringify(persistedCells()));
+  } catch {
+    // Quota exceeded or storage disabled — the in-memory cell still works
+    // for this session, which is the same guarantee plain `remembered` has.
+  }
+}
+
 /** Separator between the repo path and the view key in a scoped key. */
 const SCOPE_SEP = "::";
 
@@ -48,6 +97,32 @@ export function remembered<T>(key: string, initial: T): Writable<T> {
     cells.set(key, cell);
   }
   return cell as Writable<T>;
+}
+
+/**
+ * Like {@link remembered}, but also mirrored to localStorage so the value
+ * survives an app restart. Hydration happens on first use (before the
+ * component's first render), and writes go straight to both the memory
+ * cell and disk. Use only for genuine preferences, not transient state.
+ */
+export function rememberedPersisted<T>(key: string, initial: T): Writable<T> {
+  const store = remembered(key, initial);
+  const saved = persistedCells();
+  if (Object.prototype.hasOwnProperty.call(saved, key)) {
+    store.set(decodePersisted(saved[key]) as T);
+  }
+  const wrapped: Writable<T> = {
+    subscribe: store.subscribe,
+    set(value: T) {
+      store.set(value);
+      saved[key] = encodePersisted(value);
+      writePersisted();
+    },
+    update(fn: (value: T) => T) {
+      wrapped.set(fn(get(store)));
+    },
+  };
+  return wrapped;
 }
 
 /**
@@ -70,7 +145,15 @@ export function forgetScope(repoPath: string): void {
   }
 }
 
-/** Test helper — forget everything. */
+/** Test helper — forget everything, including the persisted mirror. */
 export function __resetViewMemory(): void {
   cells.clear();
+  persistedCellsCache = null;
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.removeItem(PERSIST_KEY);
+    } catch {
+      // Storage disabled — nothing to clear.
+    }
+  }
 }

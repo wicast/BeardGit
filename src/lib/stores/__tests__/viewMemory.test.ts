@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { get } from "svelte/store";
 import { activeRepoPath } from "../repo-state";
-import { __resetViewMemory, forgetScope, remembered, scoped } from "../viewMemory";
+import { __resetViewMemory, forgetScope, remembered, rememberedPersisted, scoped } from "../viewMemory";
 
 afterEach(() => {
   __resetViewMemory();
@@ -39,5 +39,34 @@ describe("viewMemory", () => {
     activeRepoPath.set("/repo/b");
     expect(get(remembered(scoped("k"), 1))).toBe(3);
     expect(get(remembered("global", 1))).toBe(4);
+  });
+
+  it("rememberedPersisted keeps a value after the memory cell is dropped", () => {
+    activeRepoPath.set("/repo/a");
+    rememberedPersisted(scoped("branches.localCollapsed"), false).set(true);
+
+    // An app restart (or closing the project tab) drops RAM cells; the
+    // localStorage mirror is what the next mount hydrates from.
+    forgetScope("/repo/a");
+    activeRepoPath.set("/repo/a");
+    expect(get(rememberedPersisted(scoped("branches.localCollapsed"), false))).toBe(true);
+  });
+
+  it("rememberedPersisted round-trips a Set of collapsed folders", () => {
+    activeRepoPath.set("/repo/a");
+    const folders = rememberedPersisted(scoped("branches.collapsedFolders"), new Set<string>());
+    folders.update((s) => new Set([...s, "local:feat/x"]));
+
+    forgetScope("/repo/a");
+    expect(get(rememberedPersisted(scoped("branches.collapsedFolders"), new Set<string>()))).toEqual(
+      new Set(["local:feat/x"]),
+    );
+  });
+
+  it("rememberedPersisted keeps repositories separate", () => {
+    activeRepoPath.set("/repo/a");
+    rememberedPersisted(scoped("branches.localCollapsed"), false).set(true);
+    activeRepoPath.set("/repo/b");
+    expect(get(rememberedPersisted(scoped("branches.localCollapsed"), false))).toBe(false);
   });
 });

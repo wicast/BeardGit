@@ -38,7 +38,7 @@
     resetToCommit,
   } from "../../api/tauri";
   import { runMutation } from "../../api/runMutation";
-  import { remembered, scoped } from "../../stores/viewMemory";
+  import { remembered, rememberedPersisted, scoped } from "../../stores/viewMemory";
   import type { BranchInfo } from "../../types";
 
   /**
@@ -143,8 +143,8 @@
   let localTree = $derived(buildTree(filteredLocal, headOid));
   let remoteTree = $derived(buildTree(filteredRemote, headOid));
 
-  const localCollapsed = remembered(scoped("branches.localCollapsed"), false);
-  const remoteCollapsed = remembered(scoped("branches.remoteCollapsed"), false);
+  const localCollapsed = rememberedPersisted(scoped("branches.localCollapsed"), false);
+  const remoteCollapsed = rememberedPersisted(scoped("branches.remoteCollapsed"), false);
 
   // Context menu state
   let menuVisible = $state(false);

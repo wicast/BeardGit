@@ -2,7 +2,7 @@
   import BranchTreeNode from "./BranchTreeNode.svelte";
   import type { BranchTreeNode as TreeNode } from "./branch-tree";
   import { shortOid } from "../../utils/git";
-  import { remembered, scoped } from "../../stores/viewMemory";
+  import { rememberedPersisted, scoped } from "../../stores/viewMemory";
   import * as m from "$lib/paraglide/messages";
 
   let {
@@ -20,10 +20,13 @@
   } = $props();
 
   // One shared set of collapsed folder paths for the whole tree, so the
-  // state outlives this node and a section switch. Folders default to open.
-  // Local and remote trees are prefixed apart: a local folder named after a
-  // remote would otherwise share an entry with it.
-  const collapsedFolders = remembered(scoped("branches.collapsedFolders"), new Set<string>());
+  // state outlives this node, a section switch, and an app restart. Folders
+  // default to open. Local and remote trees are prefixed apart: a local
+  // folder named after a remote would otherwise share an entry with it.
+  const collapsedFolders = rememberedPersisted(
+    scoped("branches.collapsedFolders"),
+    new Set<string>(),
+  );
   let folderKey = $derived(`${node.isRemote ? "remote" : "local"}:${node.fullPath}`);
   let folderOpen = $derived(!$collapsedFolders.has(folderKey));
 
