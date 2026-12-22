@@ -25,6 +25,9 @@ pub struct CommitInfo {
     pub email: String,
     /// Unix timestamp (seconds since epoch) of the author date.
     pub timestamp: i64,
+    /// Unix timestamp (seconds since epoch) of the committer date. Differs
+    /// from `timestamp` for rebased / cherry-picked / amended commits.
+    pub commit_timestamp: i64,
     /// OIDs of parent commits (empty for root commits, two entries for merges).
     pub parents: Vec<String>,
     /// Fully-qualified ref names (`refs/heads/main`, `refs/tags/v1.0`, …)
@@ -42,7 +45,10 @@ fn commit_to_info(
     let body = commit.body().unwrap_or("").to_owned();
     let author = commit.author().name().unwrap_or("").to_owned();
     let email = commit.author().email().unwrap_or("").to_owned();
-    let timestamp = commit.time().seconds();
+    // `commit.time()` is the *committer* time in libgit2, not the author
+    // time. Read each signature explicitly so the two dates stay distinct.
+    let timestamp = commit.author().when().seconds();
+    let commit_timestamp = commit.committer().when().seconds();
     let parents: Vec<String> = commit.parent_ids().map(|id| id.to_string()).collect();
     let refs = ref_map.get(&oid.to_string()).cloned().unwrap_or_default();
     CommitInfo {
@@ -52,6 +58,7 @@ fn commit_to_info(
         author,
         email,
         timestamp,
+        commit_timestamp,
         parents,
         refs,
     }
@@ -740,6 +747,31 @@ mod tests {
     use super::*;
     use crate::ref_filter::set_hide_checkpoint_refs;
     use crate::test_support::create_repo_with_n_commits;
+
+    /// A rebased/cherry-picked commit keeps the original author date but
+    /// gets a new committer date. `CommitInfo` must expose both so the
+    /// detail pane can show them separately.
+    #[test]
+    fn test_commit_info_exposes_author_and_committer_dates() {
+        let dir = tempfile::tempdir().unwrap();
+        let git_repo = git2::Repository::init(dir.path()).unwrap();
+        let tree_oid = git_repo.index().unwrap().write_tree().unwrap();
+        let tree = git_repo.find_tree(tree_oid).unwrap();
+        let author_time = git2::Time::new(1_700_000_000, 0);
+        let committer_time = git2::Time::new(1_700_100_000, 0);
+        let author = git2::Signature::new("Author", "author@example.com", &author_time).unwrap();
+        let committer =
+            git2::Signature::new("Committer", "committer@example.com", &committer_time).unwrap();
+        let oid = git_repo
+            .commit(Some("HEAD"), &author, &committer, "both dates", &tree, &[])
+            .unwrap();
+
+        let repo = Repository::open(dir.path()).unwrap();
+        let info = repo.get_commit(&oid.to_string()).unwrap();
+        assert_eq!(info.timestamp, author_time.seconds());
+        assert_eq!(info.commit_timestamp, committer_time.seconds());
+        assert_ne!(info.timestamp, info.commit_timestamp);
+    }
 
     #[test]
     fn checkpoint_refs_are_hidden_by_default() {

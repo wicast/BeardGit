@@ -110,6 +110,8 @@
   "commit_detail_author": "Autor",
   "commit_detail_email": "Email",
   "commit_detail_date": "Fecha",
+  "commit_detail_author_date": "Fecha de autoría",
+  "commit_detail_commit_date": "Fecha de commit",
   "commit_detail_sha": "SHA",
   "commit_detail_parents": "Padres",
   "commit_detail_refs": "Referencias",

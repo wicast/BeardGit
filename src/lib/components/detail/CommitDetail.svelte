@@ -218,8 +218,12 @@
         <span class="detail-value email">{commit.email}</span>
       </div>
       <div class="detail-row">
-        <span class="detail-label">{m.commit_detail_date()}</span>
+        <span class="detail-label">{m.commit_detail_author_date()}</span>
         <span class="detail-value">{formatDateTime(commit.timestamp)}</span>
+      </div>
+      <div class="detail-row">
+        <span class="detail-label">{m.commit_detail_commit_date()}</span>
+        <span class="detail-value">{formatDateTime(commit.commit_timestamp ?? commit.timestamp)}</span>
       </div>
     </div>
 

@@ -121,7 +121,11 @@ export interface CommitInfo {
   body: string;
   author: string;
   email: string;
+  /** Unix timestamp (seconds) of the author date. */
   timestamp: number;
+  /** Unix timestamp (seconds) of the committer date. Falls back to
+   * `timestamp` in older payloads. */
+  commit_timestamp?: number;
   parents: string[];
   refs: string[];
 }
