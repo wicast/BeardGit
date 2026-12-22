@@ -15,7 +15,6 @@ import {
   beginBusy,
   endBusy,
   withBusyNotice,
-  hideBusyNotice,
   isSlowOpKind,
   activeBusyOps,
   activeBusyNotice,
@@ -150,21 +149,27 @@ describe("project isolation", () => {
   });
 });
 
-describe("hideBusyNotice", () => {
-  it("suppresses the visible flag without forgetting the running op", () => {
-    const id = beginBusy(A, "commit");
+describe("blocking visibility", () => {
+  it("stays visible for the whole batch and only clears when the last op drains", () => {
+    const first = beginBusy(A, "rebase");
+    const second = beginBusy(A, "commit");
     vi.advanceTimersByTime(SLOW_OP_MS);
     expect(get(busyDialogVisible)).toBe(true);
 
-    hideBusyNotice();
+    endBusy(A, first);
+    expect(get(busyDialogVisible)).toBe(true);
+    endBusy(A, second);
     expect(get(busyDialogVisible)).toBe(false);
-    expect(noticeOf(A)).toBe(true);
-    expect(get(activeBusyOps)).toHaveLength(1);
+    expect(get(activeBusyOps)).toEqual([]);
+  });
 
+  it("re-asks for a later batch after the previous one drained", () => {
+    const id = beginBusy(A, "rebase");
+    vi.advanceTimersByTime(SLOW_OP_MS);
     endBusy(A, id);
-    expect(get(activeBusyNotice)).toBe(false);
-    // Un-muted with the batch, so the next slow op is visible again.
-    const next = beginBusy(A, "commit");
+    expect(get(busyDialogVisible)).toBe(false);
+
+    const next = beginBusy(A, "rebase");
     vi.advanceTimersByTime(SLOW_OP_MS);
     expect(get(busyDialogVisible)).toBe(true);
     endBusy(A, next);
@@ -178,10 +183,9 @@ describe("isSlowOpKind", () => {
     }
   });
 
-  it("lists rebase here even though its call sites track it as a task", () => {
-    // A rebase really is working-tree IO, so it qualifies by kind; the two
-    // callers that issue it pass `trackAsTask`, and the task rule — not this
-    // set — is what leaves the status-bar slot as its only indicator.
+  it("covers rebase even though its call sites track it as a task", () => {
+    // A rebase really is working-tree IO. Being task-tracked does not keep
+    // it out of the blocking modal any more — the kind set is the only gate.
     expect(isSlowOpKind("rebase")).toBe(true);
   });
 

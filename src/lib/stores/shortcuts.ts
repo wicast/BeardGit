@@ -6,6 +6,7 @@
  */
 
 import { writable, get } from "svelte/store";
+import { busyDialogVisible } from "./busyOps";
 
 /** A keyboard shortcut binding. */
 export interface Shortcut {
@@ -154,6 +155,12 @@ function matchesKeys(e: KeyboardEvent, keys: ShortcutKeys): boolean {
  */
 export function initShortcutListener(): () => void {
   function handleKeyDown(e: KeyboardEvent) {
+    // A blocking slow-operation modal owns the window: suppress every
+    // shortcut so the user cannot switch tabs or fire another git command
+    // while the worktree is mutating. The modal itself still traps Tab via
+    // Dialog, and there is nothing to action while it is up.
+    if (get(busyDialogVisible)) return;
+
     const list = get(shortcuts);
 
     for (const shortcut of list) {

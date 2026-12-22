@@ -14,10 +14,10 @@
  *   - Ad-hoc task creation on failure for *non-tracked* mutations so
  *     the "See details" toast action has a row to open in the Tasks
  *     popover.
- *   - A slow-operation notice for local git commands that outlive
- *     `SLOW_OP_MS` (see {@link busyOps}). Suppressed for mutations the
- *     status-bar Tasks slot already reports (`trackAsTask`) and for
- *     network-bound kinds (requests, AI, forge), which filter by kind.
+ *   - A blocking slow-operation modal for local git commands that outlive
+ *     `SLOW_OP_MS` (see {@link busyOps}). Task-tracked git ops such as rebase
+ *     raise it too — a status-bar spinner is not enough to freeze the window.
+ *     Network-bound kinds (requests, AI, forge) are filtered out by kind.
  *
  * Refresh is **not** driven from here — the mutation-events crate on
  * the Rust side emits a `project-mutated` event after every command
@@ -75,13 +75,13 @@ export async function runMutation<T>(opts: MutationOpts<T>): Promise<T> {
   // the repo that started the work rather than whichever tab is focused when
   // it lands.
   //
-  // A mutation tracked as a task is reported by the status-bar Tasks slot
-  // already, so it must not also raise this dialog — one operation, one
-  // progress surface. That is why `trackAsTask` (rather than a kind list) is
-  // what excludes fetch / pull / push / rebase here.
+  // Task-tracked git ops still raise the blocking modal: the Tasks slot
+  // reports progress, but only the modal freezes the project window while
+  // the worktree is mutating. Exclusion is by `kind` (network-bound kinds
+  // are not in GIT_MUTATION_KINDS), never by `trackAsTask`.
   const projectPath = opts.busyNotice === false ? null : get(activeRepoPath);
   const busyId =
-    projectPath !== null && !taskId && isSlowOpKind(opts.kind)
+    projectPath !== null && isSlowOpKind(opts.kind)
       ? beginBusy(projectPath, opts.kind)
       : null;
   try {

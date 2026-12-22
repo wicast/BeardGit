@@ -2,12 +2,12 @@
  * Slow-operation tracking — one entry point for "a git op is still running".
  *
  * Git write commands run on the main process against the working tree, and
- * on a large repo a `discard` or `commit` can sit in IO for tens of seconds.
- * The renderer's only signal used to be the completion toast from
- * {@link runMutation}, so during the wait the UI looked hung. Every UI-initiated
- * mutation registers here for its project, and a `BusyDialog` surfaces the
- * batch once it has been running long enough to be worth interrupting the
- * user about.
+ * on a large repo a `discard`, `commit` or `rebase` can sit in IO for tens of
+ * seconds. Every UI-initiated mutation registers here for its project, and a
+ * `BusyDialog` raises a **blocking modal** over the current project window
+ * once the op has been running long enough. The modal cannot be dismissed
+ * (no Esc, no backdrop click, no "run in background"): it stays until the
+ * operation settles, so the window is genuinely frozen while git works.
  *
  * Two deliberate choices:
  *
@@ -21,15 +21,13 @@
  *     completion time. Without that, starting a checkout in repo A, switching
  *     to repo B, and letting A finish would have marked B busy.
  *
- * Two things must hold for a mutation to raise the notice, and this set is
- * only the first: its `kind` is listed below, **and** it is not tracked as a
- * task (`runMutation`'s `trackAsTask`). Anything in the status-bar Tasks slot
- * already has a live indicator, so fetch / pull / push / rebase are out on the
- * second rule regardless of kind — one operation, one progress surface. The
- * first rule is what keeps the HTTP requests panel, AI sessions and forge
- * (MR/PR/release) calls out: `runMutation` is shared with them, they are
- * network-bound, and a new local git command has to be added here to be
- * covered.
+ * Only the `kind` list below decides whether a mutation raises the modal.
+ * In particular, task-tracked git ops such as rebase are **included** — a
+ * status-bar spinner is not enough to block the window, so the Tasks slot
+ * and the modal are both valid surfaces for the same op. The kind list is
+ * what keeps network-bound fetch/push and the HTTP requests panel, AI
+ * sessions and forge (MR/PR/release) calls out: `runMutation` is shared
+ * with them, and a new local git command has to be added here to be covered.
  */
 
 import { derived, get, type Readable, type Writable } from "svelte/store";
@@ -41,9 +39,9 @@ export type { BusyOp };
 export const SLOW_OP_MS = 3000;
 
 /**
- * Local, IO-bound git/workspace mutations worth a "still working" notice.
- * Rule one of two: a kind listed here is still skipped when its call site
- * tracks the op as a task, because the status-bar slot covers it already.
+ * Local, IO-bound git/workspace mutations worth a blocking modal.
+ * A kind listed here raises the modal regardless of whether its call site
+ * also tracks it as a task (rebase is still here).
  */
 const GIT_MUTATION_KINDS: ReadonlySet<string> = new Set([
   "stage",
@@ -146,12 +144,10 @@ export function endBusy(path: string | null, id: number | null): void {
   if (!busy) return;
   const remaining = get(busy.ops).filter((o) => o.id !== id);
   busy.ops.set(remaining);
-  // `muted` resets with the batch, not per op: hiding a running checkout stays
-  // out of the way until every op in that batch is gone, then a fresh op can
-  // ask again.
+  // The notice is shared by the whole batch: drop it only when the last op
+  // drains, so a second command joining the batch does not flicker the modal.
   if (remaining.length === 0) {
     busy.notice.set(false);
-    busy.muted.set(false);
   }
 }
 
@@ -169,29 +165,25 @@ export async function withBusyNotice<T>(
   }
 }
 
-// The three facades below are `Writable` rather than `Readable` because that
-// is what `activeField` hands back: `busyOps` itself is the only writer in
-// production (via `beginBusy`/`endBusy`/`hideBusyNotice`), and the test seam
-// resets them through the same facade.
+// The facades below are `Writable` rather than `Readable` because that is
+// what `activeField` hands back: `busyOps` itself is the only writer in
+// production (via `beginBusy`/`endBusy`), and the test seam resets them
+// through the same facade.
 /** Ops in flight on the *active* repo (empty when a terminal tab is focused). */
 export const activeBusyOps: Writable<BusyOp[]> = activeField((rs) => rs.busy.ops);
 /** True while an op on the active repo has passed {@link SLOW_OP_MS}. */
 export const activeBusyNotice: Writable<boolean> = activeField((rs) => rs.busy.notice);
-/** True while the user has dismissed the active repo's notice. */
-export const activeBusyMuted: Writable<boolean> = activeField((rs) => rs.busy.muted);
 
-/** Whether the busy dialog should be on screen for the active repo. */
+/**
+ * Whether the busy dialog should be on screen for the active repo. There is
+ * no mute/dismiss path any more: once the threshold trips, the modal stays
+ * until the operation settles. `derived` is kept so consumers get a stable
+ * `Readable` seam.
+ */
 export const busyDialogVisible: Readable<boolean> = derived(
-  [activeBusyNotice, activeBusyMuted],
-  ([$notice, $muted]) => $notice && !$muted,
+  activeBusyNotice,
+  ($notice) => $notice,
 );
-
-/** Stop showing the notice for the active repo until its ops all drain. */
-export function hideBusyNotice(): void {
-  // `activeField` facades route writes to the *active* RepoState's slice, so
-  // this mutes exactly the repo whose dialog is on screen.
-  activeBusyMuted.set(true);
-}
 
 /** Test seam — drop pending timers and reset the active repo's slice. */
 export function __resetBusyForTests(): void {
@@ -200,5 +192,4 @@ export function __resetBusyForTests(): void {
   nextOpId = 0;
   activeBusyOps.set([]);
   activeBusyNotice.set(false);
-  activeBusyMuted.set(false);
 }

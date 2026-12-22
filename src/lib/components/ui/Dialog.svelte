@@ -11,6 +11,8 @@
     backdrop click, or close-button clicks.
   - Backdrop click closes (fires `onClose` + sets `open = false`).
   - `Esc` closes.
+  - Both dismiss paths are disabled when `dismissible={false}` — the parent
+    alone controls `open` then (blocking surfaces).
   - Focus trap: once mounted, focus moves into the dialog and `Tab` /
     `Shift+Tab` cycles within focusable descendants. No external deps —
     the trap is implemented inline with `querySelectorAll` + a keydown
@@ -39,6 +41,14 @@
      * setting `open = false`). Parent is expected to persist side-effects.
      */
     onClose?: () => void;
+    /**
+     * When false, Esc and backdrop clicks can no longer close the dialog —
+     * the only way out is the parent setting `open = false`. Use for blocking
+     * surfaces (e.g. a slow git operation that must not be dismissed) where
+     * letting the user click through would defeat the point of the modal.
+     * Focus trapping is unaffected.
+     */
+    dismissible?: boolean;
     /** Body slot. */
     children?: import("svelte").Snippet;
     /** Footer (action buttons) slot. */
@@ -50,6 +60,7 @@
     title,
     size = "md",
     onClose,
+    dismissible = true,
     children,
     footer,
   }: Props = $props();
@@ -73,6 +84,9 @@
   }
 
   function close() {
+    // A blocking dialog ignores user-driven dismissal; only the parent
+    // flipping `open` (e.g. the operation settling) can take it down.
+    if (!dismissible) return;
     open = false;
     onClose?.();
   }

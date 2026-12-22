@@ -12,8 +12,9 @@
  *   - nothing is painted until the 3 s threshold (no flash on fast ops);
  *   - the dialog belongs to the project that started the work, so switching
  *     tabs switches it away and back;
- *   - it goes away when the operation settles, including after the user has
- *     chosen "run in background".
+ *   - it is a true blocking modal: Esc and backdrop clicks cannot dismiss it,
+ *     and it goes away only when the operation settles;
+ *   - task-tracked git ops (rebase) raise it too, not just one-shot commands.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -120,33 +121,47 @@ describe("BusyDialog with a mocked slow git operation", () => {
     expect(screen.queryByTestId("bg-dialog")).toBeNull();
   });
 
-  it("leaves a backgrounded notice alone until the batch drains", async () => {
+  it("cannot be dismissed by Esc or backdrop — only the op settling closes it", async () => {
     stubSlowCommand("create_commit", 5000, "deadbeef");
 
-    const pending = commit("feat: background me");
-    await vi.advanceTimersByTimeAsync(3_000);
-    await tick();
-
-    await fireEvent.click(screen.getByTestId("bg-busy-hide"));
-    await tick();
-    expect(screen.queryByTestId("bg-dialog")).toBeNull();
-    // Hidden, but the operation is still registered as in flight.
-    expect(get(activeBusyNotice)).toBe(true);
-
-    await vi.advanceTimersByTimeAsync(2_100);
-    await pending;
-    await tick();
-    expect(get(activeBusyNotice)).toBe(false);
-
-    // A fresh slow op is a new batch, so it asks again.
-    stubSlowCommand("create_commit", 5000, "abcdef01");
-    const next = commit("feat: ask again");
+    const pending = commit("feat: must not escape");
     await vi.advanceTimersByTimeAsync(3_000);
     await tick();
     expect(screen.getByTestId("bg-busy-dialog")).toBeTruthy();
 
+    // Esc and backdrop are the two dismiss paths Dialog normally offers.
+    // Both are disabled for this blocking dialog.
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await fireEvent.click(screen.getByTestId("bg-dialog-backdrop"));
+    await tick();
+    expect(screen.getByTestId("bg-busy-dialog")).toBeTruthy();
+    expect(get(activeBusyNotice)).toBe(true);
+    expect(screen.queryByTestId("bg-busy-hide")).toBeNull();
+
     await vi.advanceTimersByTimeAsync(2_100);
-    await next;
+    await pending;
+    await tick();
+    expect(screen.queryByTestId("bg-dialog")).toBeNull();
+    expect(get(activeBusyNotice)).toBe(false);
+  });
+
+  it("blocks the window for a task-tracked rebase, not only one-shot commands", async () => {
+    const pending = runMutation({
+      kind: "rebase",
+      invoke: () => new Promise<string>((resolve) => setTimeout(() => resolve("new-head"), 5000)),
+      failureToastPrefix: "Rebase failed",
+      trackAsTask: true,
+    });
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    await tick();
+    expect(screen.getByTestId("bg-busy-dialog")).toBeTruthy();
+    expect(screen.getByTestId("bg-busy-op").textContent).toContain("rebase");
+
+    await vi.advanceTimersByTimeAsync(2_100);
+    await pending;
+    await tick();
+    expect(screen.queryByTestId("bg-dialog")).toBeNull();
   });
 
   it("does not report a notice for network-backed kinds", async () => {

@@ -34,16 +34,9 @@ export class BusySlice {
    * (no flash) — consumers read this rather than `ops.length`.
    */
   readonly notice = writable(false);
-  /**
-   * True while the user has chosen to let the batch run in the background.
-   * Suppresses the dialog until every op drains, so re-showing it is tied to
-   * "a genuinely new batch started" rather than to each op finishing.
-   */
-  readonly muted = writable(false);
 
   clear(): void {
     this.ops.set([]);
     this.notice.set(false);
-    this.muted.set(false);
   }
 }

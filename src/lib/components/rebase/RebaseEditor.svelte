@@ -9,8 +9,11 @@
   (same order as `git rebase -i`).
 -->
 <script lang="ts">
+  import { get } from "svelte/store";
   import { getErrorMessage } from "$lib/api/errors";
   import { getRebaseCommits, startInteractiveRebase } from "../../api/tauri";
+  import { withBusyNotice } from "$lib/stores/busyOps";
+  import { activeRepoPath } from "$lib/stores/repo-state";
   import type { RebaseCommit, RebaseAction } from "../../types";
   import * as m from "$lib/paraglide/messages";
   import { shortOid } from "../../utils/git";
@@ -147,7 +150,12 @@
         oid: e.commit.oid,
         action: e.action,
       }));
-      await startInteractiveRebase(baseOid, actions);
+      // The editor's own spinner is local to this overlay; register the op
+      // with the shared tracker too so a slow rebase raises the blocking
+      // modal like every other git history rewrite.
+      await withBusyNotice(get(activeRepoPath), "rebase", () =>
+        startInteractiveRebase(baseOid, actions),
+      );
       onComplete();
     } catch (err) {
       error = getErrorMessage(err);

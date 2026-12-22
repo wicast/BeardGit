@@ -251,10 +251,9 @@ describe("runMutation slow-op notice", () => {
     await pending;
   });
 
-  it("defers to the status-bar Tasks slot when the op is tracked as a task", async () => {
-    // `rebase` IS a local git kind, so only the task rule keeps it out of the
-    // dialog: the Tasks slot in the corner is already counting it, and one
-    // operation should have exactly one progress surface.
+  it("raises the blocking modal for a task-tracked rebase too", async () => {
+    // `rebase` is a local git kind; the Tasks slot reporting it is not a
+    // reason to skip the modal — the window must freeze while git works.
     const pending = runMutation({
       kind: "rebase",
       invoke: () => timed(9000, new Error("conflict")),
@@ -263,13 +262,14 @@ describe("runMutation slow-op notice", () => {
     }).catch(() => undefined);
 
     await vi.advanceTimersByTimeAsync(SLOW_OP_MS * 2);
-    expect(get(activeBusyNotice)).toBe(false);
-    expect(opsOf(REPO_A)).toEqual([]);
-    // Sanity: it really did go through the task path being deferred to.
+    expect(get(activeBusyNotice)).toBe(true);
+    expect(opsOf(REPO_A)).toHaveLength(1);
+    // Sanity: it still goes through the task path as well.
     expect(begin).toHaveBeenCalledWith("rebase");
 
     await vi.advanceTimersByTimeAsync(3_100);
     await pending;
+    expect(opsOf(REPO_A)).toEqual([]);
   });
 
   it("honours busyNotice:false for a caller whose own UI reports progress", async () => {

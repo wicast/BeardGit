@@ -1418,6 +1418,6 @@
   "busy_op_running": "Running {op}…",
   "busy_ops_queued": "{count} more operation(s) queued on this repository",
   "busy_elapsed": "{seconds}s",
-  "busy_hint": "Git is still reading and writing {project}. Large repositories can take a while — the operation will finish on its own.",
+  "busy_hint": "Git is working on {project}. This window stays blocked until the operation finishes.",
   "busy_run_in_background": "Run in background"
 }

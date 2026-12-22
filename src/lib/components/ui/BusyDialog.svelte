@@ -1,21 +1,22 @@
 <!--
-  BusyDialog.svelte — "git is still working" notice for slow operations.
+  BusyDialog.svelte — blocking "git is still working" modal for slow operations.
 
   A single instance is mounted by `+layout.svelte`. It reads the *active*
   repo's busy slice (see `stores/busyOps.ts`), so a checkout grinding through
   a large worktree in one tab never dims another tab — switching tabs swaps
   (or removes) the dialog instead of following the operation.
 
-  Visibility is deliberately not owned here beyond the dismiss handshake:
-  `busyDialogVisible` already folds in the 3 s threshold (so fast ops never
-  flash a modal) and the user's "run in background" choice. Esc / backdrop and
-  the footer button are the same action — hide the notice, keep the work
-  running — which is why both route to `hideBusyNotice`.
+  Unlike a dismissible notice, this is a true blocking modal: `dismissible={false}`
+  disables the Esc and backdrop close paths in `Dialog`, and there is no
+  "run in background" escape hatch. The dialog disappears only when the
+  operation settles and the 3 s-thresholded `busyDialogVisible` flips back to
+  false. While it is up, the modal backdrop covers the project window so the
+  user cannot click through to tabs or controls, and the global shortcut
+  listener stands down (see `stores/shortcuts.ts`).
 -->
 <script lang="ts">
   import Dialog from "./Dialog.svelte";
-  import Button from "./Button.svelte";
-  import { activeBusyOps, busyDialogVisible, hideBusyNotice, type BusyOp } from "$lib/stores/busyOps";
+  import { activeBusyOps, busyDialogVisible, type BusyOp } from "$lib/stores/busyOps";
   import { activeRepoPath } from "$lib/stores/repo-state";
   import * as m from "$lib/paraglide/messages";
 
@@ -71,7 +72,7 @@
   );
 </script>
 
-<Dialog bind:open size="sm" title={m.busy_title()} onClose={hideBusyNotice}>
+<Dialog bind:open dismissible={false} size="sm" title={m.busy_title()}>
   <div class="busy-body" data-testid="bg-busy-dialog">
     <div class="busy-row">
       <span class="spinner spinner--large" aria-hidden="true"></span>
@@ -87,11 +88,6 @@
       {m.busy_hint({ project: projectName || projectPath || "" })}
     </p>
   </div>
-  {#snippet footer()}
-    <Button variant="neutral" size="sm" onclick={hideBusyNotice} testid="bg-busy-hide">
-      {m.busy_run_in_background()}
-    </Button>
-  {/snippet}
 </Dialog>
 
 <style>
