@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { get } from "svelte/store";
 
 vi.mock("../../api/tauri", () => ({
@@ -41,7 +41,11 @@ import {
   clearCommitSelection,
   openAggregatedFileDiff,
   fetchDiffSides,
+  applyGraphViewState,
+  graphViewOptions,
 } from "../graph";
+import { __resetGraphViewState, saveGraphViewState } from "../graphViewState";
+import { activeRepoPath, createRepoState, getRepoState } from "../repo-state";
 import type { GraphViewport, LayoutNode, CommitInfo } from "$lib/types";
 import {
   getGraphViewport,
@@ -475,5 +479,41 @@ describe("multi-commit selection", () => {
     toggleCommitSelection("c3");
 
     await vi.waitFor(() => expect(get(selectedOids)).toEqual(["c3", "c1"]));
+  });
+});
+
+describe("persistent graph view state", () => {
+  beforeEach(() => {
+    __resetGraphViewState();
+    graphViewOptions.set({});
+  });
+
+  afterEach(() => {
+    activeRepoPath.set(null);
+    __resetGraphViewState();
+  });
+
+  it("restores first-parent, branch scope, and offset for a project", () => {
+    activeRepoPath.set("/repo/a");
+    createRepoState("/repo/a");
+    saveGraphViewState("/repo/a", {
+      firstParent: true,
+      branches: ["feature/x"],
+      selectedOid: "abc",
+      offset: 120,
+    });
+
+    const saved = applyGraphViewState("/repo/a", "main");
+    expect(saved?.selectedOid).toBe("abc");
+    expect(get(graphViewOptions)).toEqual({
+      firstParent: true,
+      branches: ["feature/x"],
+    });
+    expect(get(getRepoState("/repo/a")!.graph.graphOffset)).toBe(120);
+  });
+
+  it("defaults to the HEAD branch for a project with no saved state", () => {
+    applyGraphViewState("/repo/b", "main");
+    expect(get(graphViewOptions)).toEqual({ branches: ["main"] });
   });
 });

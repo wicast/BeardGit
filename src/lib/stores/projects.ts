@@ -42,7 +42,7 @@ import { refreshStatuses, clearChangesState } from "./changes";
 import { forgetProject as forgetEditorProject } from "./fileEditor";
 import { forgetScope } from "./viewMemory";
 import { loadProjectSnapshot, saveCurrentSnapshot, restorePersistedViewport } from "./project-cache";
-import { refreshUserEmails, clearGraphState, resetGraphViewScope, graphViewOptions, reloadGraph, viewport } from "./graph";
+import { refreshUserEmails, clearGraphState, resetGraphViewScope, applyGraphViewState, reloadGraph, selectCommit, viewport } from "./graph";
 import * as m from "$lib/paraglide/messages";
 import { branches, clearBranchState } from "./branches";
 import { createRepoState, dropRepoState, setActiveRepoPath } from "./repo-state";
@@ -464,15 +464,11 @@ async function activateProjectTab(tabIndex: number) {
     syncProjectTabs(projects);
     branches.set(branchList);
 
-    // Default the graph to the current branch instead of "all branches".
-    // `resetGraphViewScope` (above) cleared the previous repo's scope; now
-    // that we know this repo's HEAD, scope the walk to it so the graph opens
-    // on the branch the user is actually on. Detached HEAD falls back to all.
-    // We set the scope directly and reload at the *current* offset (rather
-    // than `setGraphViewOptions`, which resets to top) so switching tabs
-    // preserves the scroll position — the manual branch dropdown still
-    // resets to top via `setGraphViewOptions`, which is the expected
-    // behaviour when the user explicitly picks a branch.
+    // Restore this project's persisted graph view state (first-parent,
+    // branch scope, scroll offset, selected commit) instead of resetting to
+    // HEAD — switching projects and restarting BeardGit must land back on
+    // the same graph view. Projects with no saved state still default to
+    // scoping the walk to HEAD (detached HEAD falls back to all branches).
     //
     // Guard against a literal "HEAD": older backends (and any residual
     // snapshot) surface detached HEAD that way, and `refs/heads/HEAD` is
@@ -480,17 +476,18 @@ async function activateProjectTab(tabIndex: number) {
     // rebuild fail and leaves the canvas blank.
     const headBranch =
       info.head_branch && info.head_branch !== "HEAD" ? info.head_branch : undefined;
-    graphViewOptions.update((o) => ({
-      ...o,
-      branches: headBranch ? [headBranch] : [],
-    }));
-    void reloadGraph().catch((err) => {
-      console.error("Failed to reload graph after project switch", err);
-      addToast({
-        type: "error",
-        message: getErrorMessage(err),
+    const savedGraph = targetPath ? applyGraphViewState(targetPath, headBranch) : null;
+    void reloadGraph()
+      .then(() => {
+        if (savedGraph?.selectedOid) void selectCommit(savedGraph.selectedOid);
+      })
+      .catch((err) => {
+        console.error("Failed to reload graph after project switch", err);
+        addToast({
+          type: "error",
+          message: getErrorMessage(err),
+        });
       });
-    });
 
     // Reset CI state
     ciRuns.set([]);

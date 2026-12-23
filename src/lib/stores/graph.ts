@@ -19,7 +19,9 @@
 import { writable, get } from "svelte/store";
 import type { GraphViewport, GraphViewOptions, CommitInfo, CommitFileChange } from "../types";
 import { getGraphViewport as apiGetGraphViewport, getCommitDetail as apiGetCommitDetail, getCommitFiles as apiGetCommitFiles, getDiffBetweenCommits, getCommitFileDiff, getUserIdentities as apiGetUserIdentities, getCommitRow as apiGetCommitRow, getFileAtCommit, refreshGraphLayout as apiRefreshGraphLayout, getAggregatedDiff as apiGetAggregatedDiff } from "../api/tauri";
-import { activeField, getActiveRepoState, type GraphSlice } from "./repo-state";
+import { activeField, activeRepoPath, getActiveRepoState, getRepoState, type GraphSlice } from "./repo-state";
+import { getGraphViewState, saveGraphViewState, type GraphViewState } from "./graphViewState";
+import { debounce } from "$lib/utils/debounce";
 import { addToast } from "./toast";
 import * as m from "$lib/paraglide/messages";
 
@@ -190,6 +192,13 @@ export async function setGraphViewOptions(
   if (!structuralChange && !laneChange) return;
 
   graphViewOptions.set(next);
+  saveGraphViewState(get(activeRepoPath), {
+    firstParent: next.firstParent ?? false,
+    branches: next.branches ?? [],
+    // A structural change drops the selection — the selected commit may not
+    // exist in the new view (e.g. a merged-branch commit under first-parent).
+    ...(structuralChange ? { selectedOid: null } : {}),
+  });
   if (structuralChange) {
     clearGraphState();
     await loadViewport(0);
@@ -198,8 +207,15 @@ export async function setGraphViewOptions(
   }
 }
 
+/** Persist the scroll offset without hitting storage on every wheel tick. */
+const persistGraphOffset = debounce((path: string | null, offset: number) => {
+  saveGraphViewState(path, { offset });
+}, 200);
+
 export async function loadViewport(offset: number) {
+  const path = get(activeRepoPath);
   graphOffset.set(offset);
+  persistGraphOffset(path, offset);
   const vp = await apiGetGraphViewport(offset, VIEWPORT_SIZE, get(graphViewOptions));
   viewport.set(vp);
 }
@@ -382,6 +398,7 @@ export async function selectCommit(oid: string) {
   slice.selectedOid.set(oid);
   slice.selectedCommit.set(null);
   slice.selectedCommitFiles.set([]);
+  saveGraphViewState(get(activeRepoPath), { selectedOid: oid });
   await loadCommitDetail(slice, oid);
 }
 
@@ -821,6 +838,30 @@ export function resetGraphViewScope(headBranch?: string | null) {
     ...o,
     branches: headBranch ? [headBranch] : [],
   }));
+}
+
+/**
+ * Restore `path`'s persisted graph view state on project activation.
+ *
+ * Returns the saved state (if any) so the caller can also re-select its
+ * commit after the viewport reload. Projects with no saved state keep the
+ * default "scope to HEAD branch" behaviour.
+ */
+export function applyGraphViewState(
+  path: string,
+  headBranch?: string | null,
+): GraphViewState | null {
+  const saved = getGraphViewState(path);
+  if (saved) {
+    graphViewOptions.set({
+      firstParent: saved.firstParent,
+      branches: saved.branches,
+    });
+    getRepoState(path)?.graph.graphOffset.set(saved.offset);
+    return saved;
+  }
+  resetGraphViewScope(headBranch);
+  return null;
 }
 
 /** Full reset including viewport (used when no cache is available). */

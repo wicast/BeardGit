@@ -37,7 +37,7 @@
   import { activeViewStore, installProviderDisconnectReroute } from "$lib/stores/navigation";
   import { getRepoState } from "$lib/stores/repo-state";
   import { resolveViewOnSwitch } from "$lib/stores/repo-state/viewMemory";
-  import { remembered } from "$lib/stores/viewMemory";
+  import { remembered, rememberedPersisted } from "$lib/stores/viewMemory";
   import { loadProjectSnapshot } from "$lib/stores/project-cache";
   import { branchFileDiff, branchSelectedCommit, branchSelectedFiles, closeBranchCommitDetail } from "$lib/stores/branches";
   import { blamePreviousView } from "$lib/stores/blame";
@@ -148,14 +148,15 @@
    *
    * All three are `null` until dragged, so an untouched pane keeps the
    * responsive `clamp()`/default it has always had rather than being
-   * frozen at whatever it measured on mount; `remembered` is RAM-only
-   * session memory, matching every other split in the app.
+   * frozen at whatever it measured on mount. The commit detail pane is
+   * persisted to localStorage so it survives restarts; the other splits
+   * stay RAM-only session memory.
    */
   const changesSidebarWidth = remembered<number | null>(
     "layout.changesSidebarWidth",
     null,
   );
-  const commitDetailWidth = remembered<number | null>(
+  const commitDetailWidth = rememberedPersisted<number | null>(
     "layout.commitDetailWidth",
     null,
   );
